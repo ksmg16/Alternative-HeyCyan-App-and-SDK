@@ -29,6 +29,24 @@ jobs:
             git -C "$dir" checkout --detach 2a7b4ba975b409cab2acc3d8eba4f1af8e981d79
             git -C "$dir" submodule update --init --recursive
           fi
+      - name: Adapt fallback MYVU module API
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/CyanBridge/app/src/main/myvu-upstream/android/app/src/main/java/com/myvu/client/service/ConnectionManager.java")
+          s = p.read_text()
+          if "boolean isAppRelayReady()" not in s:
+              a = "    public ConnectionState state() { return state; }"
+              assert a in s
+              s = s.replace(a, a + "\n    public boolean isAppRelayReady() { return rfcomm != null && rfcomm.isConnected() && rfSession != null && rfSession.ready; }\n    public int autoReconnectAttempt() { return reconnectAttempt; }", 1)
+              a = "        void onStateChanged(ConnectionState state);"
+              assert a in s
+              s = s.replace(a, a + "\n        default void onRelayStateChanged(boolean ready) {}", 1)
+              a = "    private void relayEstablished() {\n        relayEstablishing = false;\n        conn.removeCallbacks(relayEstablishTimeout);"
+              assert a in s
+              s = s.replace(a, a + "\n        if (listener != null) listener.onRelayStateChanged(isAppRelayReady());", 1)
+              p.write_text(s)
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
