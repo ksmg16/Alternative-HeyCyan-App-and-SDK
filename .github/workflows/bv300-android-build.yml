@@ -44,6 +44,25 @@ jobs:
           "$manager" --list > /tmp/sdk-list.txt
           grep -E 'platforms;android-37|ndk;27.2.12479018|cmake;3.22.1' /tmp/sdk-list.txt || true
           "$manager" "platforms;android-37.1" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Configure Maven Central alternate official endpoint
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/central-endpoint.gradle" <<'EOF'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          def replaceCentral = { repo ->
+              if (repo instanceof MavenArtifactRepository && repo.url?.host == 'repo.maven.apache.org') {
+                  repo.setUrl('https://repo1.maven.org/maven2')
+              }
+          }
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories.all(replaceCentral)
+              settings.dependencyResolutionManagement.repositories.all(replaceCentral)
+          }
+          gradle.beforeProject { project ->
+              project.buildscript.repositories.all(replaceCentral)
+              project.repositories.all(replaceCentral)
+          }
+          EOF
       - name: Build arm64 test APK
         working-directory: android/CyanBridge
         run: |
