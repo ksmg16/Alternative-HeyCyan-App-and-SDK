@@ -1,0 +1,38 @@
+name: BV300 Android APK build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/bv300-android-build.yml'
+      - 'android/**'
+      - 'heycyan-core/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK and NDK
+        run: |
+          sdkmanager "platforms;android-37.1" "ndk;27.2.12479018" "cmake;3.22.1"
+      - name: Build arm64 test APK
+        working-directory: android/CyanBridge
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs=-Xmx2g -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BV300-integration-test-APK
+          path: android/CyanBridge/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
