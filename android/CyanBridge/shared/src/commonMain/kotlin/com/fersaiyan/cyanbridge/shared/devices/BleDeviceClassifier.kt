@@ -181,7 +181,7 @@ object BleDeviceClassifier {
         if (heyCyanUuids.any { it in uuids }) return DeviceClass.HEY_CYAN
         if (manufacturerCompanyIds.any(TUNEBUDS_COMPANY_IDS::contains)) return DeviceClass.TUNEBUDS
 
-        if (lower.contains("w620") || lower.contains("moyoung") || lower.contains("da echo")) {
+        if (lower.contains("w620") || lower.contains("moyoung") || lower.contains("da echo") || lower.contains("bv300")) {
             return DeviceClass.MOYOUNG_W620
         }
         if (address?.uppercase()?.startsWith("DB:3E:33") == true) return DeviceClass.MOYOUNG_W620

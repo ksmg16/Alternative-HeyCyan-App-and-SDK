@@ -2,6 +2,17 @@ package com.fersaiyan.cyanbridge.devices.moyoung
 
 import android.content.Context
 import android.util.Log
+import android.os.Handler
+import android.os.Looper
+import com.moyoung.glasses.conn.listener.CRPAiDialogueListener
+import com.fersaiyan.cyanbridge.ai.live.GeminiLiveForegroundService
+import com.fersaiyan.cyanbridge.ai.live.GeminiLivePermissionGateActivity
+import com.fersaiyan.cyanbridge.devices.DeviceProfileStore
+import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import com.moyoung.glasses.CRPBleClient
 import com.moyoung.glasses.conn.CRPBleConnection
 import com.moyoung.glasses.conn.CRPBleDevice
@@ -70,6 +81,10 @@ class MoyoungW620Manager private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val client = CRPBleClient.create(appContext)
     private val mediaMutex = Mutex()
+    private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val koreanImagePrompt = "안경으로 촬영한 사진의 글자와 사물을 분석하고 자연스러운 한국어로 핵심을 설명해 주세요. 외국어는 한국어로 번역하고 불확실하면 알려주세요."
+    @Volatile private var receivedDialogueAudio = false
     private val wifiStateEvents = MutableSharedFlow<WifiStateEvent>(extraBufferCapacity = 8)
     private val wifiConnectionEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 8)
     private val _state = MutableStateFlow(MoyoungW620State())
@@ -202,6 +217,7 @@ class MoyoungW620Manager private constructor(context: Context) {
     }
 
     private fun installListeners(activeConnection: CRPBleConnection) {
+        installExperimentalLiveListener(activeConnection)
         activeConnection.setConnectionStateListener { newState ->
             when (newState) {
                 CRPBleConnectionStateListener.STATE_CONNECTED -> onConnected(activeConnection)
@@ -251,6 +267,73 @@ class MoyoungW620Manager private constructor(context: Context) {
                 Log.d(TAG, "SDK media/live base URL=${url.orEmpty()}")
             }
         })
+    }
+
+    /** Experimental MoYoung AI callback bridge; native audio format is not yet validated. */
+    private fun installExperimentalLiveListener(activeConnection: CRPBleConnection) {
+        activeConnection.setAiDialogueListener(object : CRPAiDialogueListener {
+            override fun onDialogueStart() {
+                receivedDialogueAudio = false
+                mainHandler.post {
+                    if (isSelectedConnection(activeConnection) && !GeminiLiveForegroundService.sessionRunning) {
+                        requestKoreanLive()
+                    }
+                }
+            }
+
+            override fun onDialogueAudioChange(data: ByteArray?) {
+                if (!receivedDialogueAudio && data != null && data.isNotEmpty()) {
+                    receivedDialogueAudio = true
+                    Log.i(TAG, "MoYoung native audio arrived; Live uses Bluetooth headset audio")
+                }
+            }
+
+            override fun onDialogueImageChange(image: File?) {
+                if (image == null || !isSelectedConnection(activeConnection)) return
+                aiScope.launch {
+                    runCatching {
+                        check(image.isFile && image.length() in 4L..8_000_000L) { "Invalid MoYoung image size" }
+                        val jpeg = image.readBytes()
+                        check(jpeg.size >= 4 && (jpeg[0].toInt() and 255) == 255 &&
+                            (jpeg[1].toInt() and 255) == 216 &&
+                            (jpeg[jpeg.lastIndex - 1].toInt() and 255) == 255 &&
+                            (jpeg.last().toInt() and 255) == 217) { "Incomplete JPEG" }
+                        val folder = File(appContext.cacheDir, "moyoung-live").apply { mkdirs() }
+                        folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 3_600_000L }
+                            ?.forEach { it.delete() }
+                        File.createTempFile("ai-", ".jpg", folder).apply { writeBytes(jpeg) }
+                    }.onSuccess { localImage ->
+                        mainHandler.post {
+                            if (isSelectedConnection(activeConnection)) requestKoreanLive(localImage.absolutePath)
+                            else localImage.delete()
+                        }
+                    }.onFailure { Log.w(TAG, "MoYoung AI photo forwarding failed", it) }
+                }
+            }
+
+            override fun onDialogueStop(stopped: Boolean) {
+                Log.d(TAG, "MoYoung dialogue stop received")
+            }
+        })
+    }
+
+    private fun isSelectedConnection(candidate: CRPBleConnection): Boolean =
+        connection === candidate && isConnected() &&
+            DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
+
+    private fun requestKoreanLive(imagePath: String? = null) {
+        runCatching {
+            if (GeminiLiveForegroundService.sessionRunning) {
+                if (imagePath != null) {
+                    GeminiLiveForegroundService.start(appContext, "ko-KR", koreanImagePrompt,
+                        initialImagePath = imagePath, initialPrompt = koreanImagePrompt)
+                }
+            } else {
+                // Respect Android microphone permissions and background-start restrictions.
+                GeminiLivePermissionGateActivity.launch(appContext, "ko-KR", koreanImagePrompt,
+                    initialImagePath = imagePath, initialPrompt = imagePath?.let { koreanImagePrompt })
+            }
+        }.onFailure { Log.w(TAG, "MoYoung Gemini Live start failed", it) }
     }
 
     private fun onConnected(activeConnection: CRPBleConnection) {

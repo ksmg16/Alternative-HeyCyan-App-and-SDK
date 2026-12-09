@@ -207,9 +207,12 @@ object GlassesFamilyProfiles {
             GlassesCapability.MEDIA_SYNC,
             GlassesCapability.BATTERY_STATUS,
             GlassesCapability.STORAGE_STATUS,
+            GlassesCapability.MICROPHONE_AUDIO,
+            GlassesCapability.SPEAKER_AUDIO,
         ),
+        audio = bluetoothHeadsetAudio,
         cameraUnavailableReason =
-            "The MoYoung / W620 adapter supports media sync, but direct camera capture is not validated yet.",
+            "MoYoung experimental: AI-button image events can be forwarded to Gemini Live; direct capture is not validated.",
     )
 
     val metaRayban = GlassesFamilyProfile(
