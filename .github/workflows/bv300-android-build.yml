@@ -15,8 +15,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
           lfs: false
+          persist-credentials: false
+      - name: Restore available pinned MYVU dependency
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+        run: |
+          git submodule sync --recursive
+          if ! git submodule update --init --recursive; then
+            dir=android/CyanBridge/app/src/main/myvu-upstream
+            git -C "$dir" fetch --no-tags origin 2a7b4ba975b409cab2acc3d8eba4f1af8e981d79
+            git -C "$dir" checkout --detach 2a7b4ba975b409cab2acc3d8eba4f1af8e981d79
+            git -C "$dir" submodule update --init --recursive
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
