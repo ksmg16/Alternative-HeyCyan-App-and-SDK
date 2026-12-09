@@ -33,7 +33,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
       - name: Install SDK and NDK
         run: |
           sdkmanager "platforms;android-37.1" "ndk;27.2.12479018" "cmake;3.22.1"
