@@ -5,6 +5,8 @@ import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import com.moyoung.glasses.conn.listener.CRPAiDialogueListener
+import com.fersaiyan.cyanbridge.ai.live.Bv300AiSettings
+import com.fersaiyan.cyanbridge.ai.live.GptRealtimeService
 import com.fersaiyan.cyanbridge.ai.live.GeminiLiveForegroundService
 import com.fersaiyan.cyanbridge.ai.live.GeminiLivePermissionGateActivity
 import com.fersaiyan.cyanbridge.devices.DeviceProfileStore
@@ -275,7 +277,7 @@ class MoyoungW620Manager private constructor(context: Context) {
             override fun onDialogueStart() {
                 receivedDialogueAudio = false
                 mainHandler.post {
-                    if (isSelectedConnection(activeConnection) && !GeminiLiveForegroundService.sessionRunning) {
+                    if (isSelectedConnection(activeConnection) && !GeminiLiveForegroundService.sessionRunning && !GptRealtimeService.running) {
                         requestKoreanLive()
                     }
                 }
@@ -323,6 +325,15 @@ class MoyoungW620Manager private constructor(context: Context) {
 
     private fun requestKoreanLive(imagePath: String? = null) {
         runCatching {
+            if (Bv300AiSettings.usesGpt(appContext)) {
+                if (GptRealtimeService.running) {
+                    if (imagePath != null) GptRealtimeService.start(appContext, imagePath, koreanImagePrompt)
+                } else {
+                    GeminiLivePermissionGateActivity.launch(appContext, "ko-KR", koreanImagePrompt,
+                        initialImagePath = imagePath, initialPrompt = imagePath?.let { koreanImagePrompt }, useGpt = true)
+                }
+                return@runCatching
+            }
             if (GeminiLiveForegroundService.sessionRunning) {
                 if (imagePath != null) {
                     GeminiLiveForegroundService.start(appContext, "ko-KR", koreanImagePrompt,

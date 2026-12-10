@@ -14,6 +14,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Button
+import com.fersaiyan.cyanbridge.ai.live.Bv300AiSettings
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -140,12 +144,20 @@ class SettingsDestination : NavScreen(), SettingsScreenActions {
         }
         refreshSettingsUi()
         setContent {
-            SettingsScreen(
-                state = settingsUiState,
-                expandedSections = expandedSections,
-                onToggleSection = ::toggleSection,
-                actions = this@SettingsDestination,
-            )
+            Column {
+                Button(
+                    onClick = { Bv300AiSettings.show(activity) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("BV300 AI 설정 · Gemini / GPT") }
+                Box(Modifier.weight(1f)) {
+                    SettingsScreen(
+                        state = settingsUiState,
+                        expandedSections = expandedSections,
+                        onToggleSection = ::toggleSection,
+                        actions = this@SettingsDestination,
+                    )
+                }
+            }
         }
     }
 

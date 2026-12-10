@@ -1,0 +1,95 @@
+package com.fersaiyan.cyanbridge.ai.live
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.text.InputType
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.TextView
+import android.widget.Toast
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+
+/** Personal BV300 provider settings. Secrets are local, never built into the APK. */
+object Bv300AiSettings {
+    private const val PREFS = "bv300_ai_secure"
+    const val DEFAULT_PROMPT = "당신은 안경으로 대화하는 한국어 AI 비서입니다. 자연스러운 한국어로 간결하고 정확히 답하세요. 외국어는 요청에 따라 통역하고, 이미지에서 확인할 수 없는 것은 추측하지 마세요."
+
+    private fun prefs(context: Context) = EncryptedSharedPreferences.create(
+        context.applicationContext, PREFS,
+        MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+    )
+
+    fun usesGpt(context: Context): Boolean = runCatching { prefs(context).getBoolean("gpt", false) }.getOrDefault(false)
+    fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
+    fun prompt(context: Context): String = runCatching { prefs(context).getString("prompt", DEFAULT_PROMPT).orEmpty() }.getOrDefault(DEFAULT_PROMPT).ifBlank { DEFAULT_PROMPT }
+
+    fun show(activity: Activity) {
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val group = RadioGroup(activity)
+        val gemini = RadioButton(activity).apply { id = android.view.View.generateViewId(); text = "Gemini Live (기본)" }
+        val gpt = RadioButton(activity).apply { id = android.view.View.generateViewId(); text = "GPT Realtime (OpenAI)" }
+        group.addView(gemini); group.addView(gpt)
+        group.check(if (usesGpt(activity)) gpt.id else gemini.id)
+        panel.addView(group)
+        val key = EditText(activity).apply {
+            hint = if (apiKey(activity).isBlank()) "OpenAI API 키 입력" else "저장됨 — 변경하려면 입력"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        panel.addView(key)
+        val promptField = EditText(activity).apply {
+            hint = "GPT 마스터 프롬프트"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setText(prompt(activity))
+            minLines = 3
+            maxLines = 6
+        }
+        panel.addView(promptField)
+        panel.addView(TextView(activity).apply {
+            text = "GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
+        })
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("BV300 AI 엔진 설정")
+            .setView(android.widget.ScrollView(activity).apply { addView(panel) })
+            .setNegativeButton("취소", null)
+            .setNeutralButton("키 삭제", null)
+            .setPositiveButton("저장", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val useGpt = group.checkedRadioButtonId == gpt.id
+                val entered = key.text.toString().trim()
+                val stored = entered.ifBlank { apiKey(activity) }
+                if (useGpt && stored.isBlank()) {
+                    key.error = "개인 OpenAI API 키를 입력하세요"
+                    return@setOnClickListener
+                }
+                runCatching {
+                    check(prefs(activity).edit().putBoolean("gpt", useGpt).putString("key", stored)
+                        .putString("prompt", promptField.text.toString().take(4000)).commit())
+                    if (useGpt && GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(activity)
+                    if (!useGpt && GptRealtimeService.running) GptRealtimeService.stop(activity)
+                }.onSuccess {
+                    Toast.makeText(activity, "저장됨. 다음 안경 AI 버튼 호출에 적용됩니다.", Toast.LENGTH_LONG).show()
+                    dialog.dismiss()
+                }.onFailure { Toast.makeText(activity, "설정을 저장하지 못했습니다.", Toast.LENGTH_LONG).show() }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                runCatching { check(prefs(activity).edit().remove("key").putBoolean("gpt", false).commit()) }
+                    .onSuccess { GptRealtimeService.stop(activity); dialog.dismiss() }
+                    .onFailure { Toast.makeText(activity, "키 삭제 실패", Toast.LENGTH_LONG).show() }
+            }
+        }
+        dialog.show()
+    }
+}

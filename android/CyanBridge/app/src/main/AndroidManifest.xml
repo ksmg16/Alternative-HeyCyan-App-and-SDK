@@ -146,6 +146,7 @@
         <!-- While glasses are connected (Settings > Keep AI ready): keeps the process and the local model alive. -->
         <service android:name=".glasses.GlassesConnectionService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service android:name=".ai.AiQuestionForegroundService" android:exported="false" android:foregroundServiceType="connectedDevice|dataSync|microphone" />
+        <service android:name=".ai.live.GptRealtimeService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback" />
         <service android:name=".ai.live.GeminiLiveForegroundService" android:exported="false" android:foregroundServiceType="microphone|connectedDevice|mediaPlayback|dataSync" />
         <service android:name=".devices.eyevue.EyevueLiveForegroundService" android:exported="false" android:foregroundServiceType="connectedDevice|mediaPlayback" />
         <service android:name=".devices.heycyan.HeyCyanLiveForegroundService" android:exported="false" android:foregroundServiceType="connectedDevice|mediaPlayback" />
