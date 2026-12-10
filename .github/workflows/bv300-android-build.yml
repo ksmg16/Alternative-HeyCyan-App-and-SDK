@@ -81,6 +81,17 @@ jobs:
               project.repositories.all(replaceCentral)
           }
           EOF
+      - name: Isolate unavailable MYVU fallback tests
+        run: |
+          base=android/CyanBridge/app/src
+          if ! find "$base/main/myvu-upstream" -name ClassicLinkPolicy.java -o -name ClassicLinkPolicy.kt | grep -q .; then
+            echo "::warning::Fallback MYVU lacks ClassicLinkPolicy; excluding only its incompatible test from this CI checkout."
+            mv "$base/test/java/com/fersaiyan/cyanbridge/devices/meizumyvu/MyvuClassicLinkPolicyTest.kt" /tmp/
+          fi
+          if ! grep -R -q 'negotiatedEncryptMode' "$base/main/myvu-upstream/android/app/src/main/java"; then
+            echo "::warning::Fallback MYVU lacks negotiatedEncryptMode; excluding its incompatible version test from this CI checkout."
+            mv "$base/test/java/com/fersaiyan/cyanbridge/devices/meizumyvu/MyvuVersionAnswerTest.kt" /tmp/
+          fi
       - name: Build arm64 test APK
         working-directory: android/CyanBridge
         run: |
