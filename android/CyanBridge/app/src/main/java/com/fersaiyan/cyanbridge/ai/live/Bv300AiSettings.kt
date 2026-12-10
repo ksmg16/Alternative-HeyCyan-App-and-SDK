@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.text.InputType
 import android.widget.EditText
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -57,6 +58,18 @@ object Bv300AiSettings {
         panel.addView(promptField)
         panel.addView(TextView(activity).apply {
             text = "GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
+        })
+        panel.addView(Button(activity).apply {
+            text = "저장된 GPT 연결 테스트"
+            setOnClickListener {
+                if (apiKey(activity).isBlank()) {
+                    Toast.makeText(activity, "먼저 API 키를 입력하고 저장하세요.", Toast.LENGTH_LONG).show()
+                } else if (GeminiLiveForegroundService.sessionRunning) {
+                    Toast.makeText(activity, "Gemini 세션을 먼저 종료하세요.", Toast.LENGTH_LONG).show()
+                } else {
+                    GeminiLivePermissionGateActivity.launch(activity, "ko-KR", DEFAULT_PROMPT, useGpt = true)
+                }
+            }
         })
         val dialog = AlertDialog.Builder(activity)
             .setTitle("BV300 AI 엔진 설정")

@@ -7,6 +7,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -28,6 +30,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -51,7 +54,7 @@ class GptRealtimeService : Service() {
     private var started = false
     private var responding = false
     private var speechActive = false
-    private var finishing = false
+    @Volatile private var finishing = false
     private var startTimeout: Job? = null
     private var routeTimeout: Job? = null
     private var pendingPhotos = 0
@@ -144,7 +147,7 @@ class GptRealtimeService : Service() {
                 playEpoch.incrementAndGet()
                 audio.interruptPlayback()
             }
-            "input_audio_buffer.speech_stopped" -> speechActive = false
+            "input_audio_buffer.speech_stopped" -> { speechActive = false; responding = true }
             "response.created" -> responding = true
             "response.output_audio.delta" -> {
                 val bytes = Base64.decode(event.optString("delta"), Base64.DEFAULT)
@@ -184,7 +187,7 @@ class GptRealtimeService : Service() {
                 val data = resampler.convert(audio.echoGate.filter(pcm))
                 if (data.isNotEmpty()) {
                     val ws = socket
-                    if (ws != null && ws.queueSize() < 512_000L) {
+                    if (ws != null && ws.queueSize() < 2_000_000L) {
                         if (!ws.send(GptRealtimeProtocol.appendAudio(Base64.encodeToString(data, Base64.NO_WRAP)).toString())) {
                             scope.launch { finishSession("GPT 음성 전송 실패") }
                         }
@@ -223,9 +226,7 @@ class GptRealtimeService : Service() {
                     val f = File(path)
                     val root = File(cacheDir, "moyoung-live").canonicalFile
                     check(f.canonicalFile.parentFile == root && f.isFile && f.length() in 4L..8_000_000L)
-                    val bytes = f.readBytes()
-                    check(bytes.size in 4..8_000_000)
-                    bytes
+                    prepareJpeg(f)
                 }.getOrNull()
             }
             pendingPhotos--
@@ -233,6 +234,43 @@ class GptRealtimeService : Service() {
                 photos.add(data to prompt.ifBlank { "안경으로 찍은 사진을 한국어로 설명해 주세요." })
                 sendNextPhoto()
             }
+        }
+    }
+
+    private fun prepareJpeg(file: File): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        check(bounds.outWidth > 0 && bounds.outHeight > 0 &&
+            bounds.outWidth.toLong() * bounds.outHeight.toLong() <= 60_000_000L) { "Invalid photo dimensions" }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2560) sample *= 2
+        val bitmap = checkNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }))
+        var current = bitmap
+        try {
+            for (maxEdge in listOf(1600, 1200, 800)) {
+                val edge = maxOf(current.width, current.height)
+                if (edge > maxEdge) {
+                    val scale = maxEdge.toFloat() / edge
+                    val resized = Bitmap.createScaledBitmap(current, maxOf(1, (current.width * scale).toInt()),
+                        maxOf(1, (current.height * scale).toInt()), true)
+                    if (current !== bitmap && current !== resized) current.recycle()
+                    current = resized
+                }
+                for (quality in listOf(88, 72, 55)) {
+                    val result = ByteArrayOutputStream().use {
+                        check(current.compress(Bitmap.CompressFormat.JPEG, quality, it))
+                        it.toByteArray()
+                    }
+                    if (result.size <= 600_000) return result
+                }
+            }
+            error("Photo is too large")
+        } finally {
+            if (current !== bitmap) current.recycle()
+            bitmap.recycle()
         }
     }
 

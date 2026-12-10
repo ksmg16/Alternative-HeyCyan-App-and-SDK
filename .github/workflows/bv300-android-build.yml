@@ -85,7 +85,7 @@ jobs:
         working-directory: android/CyanBridge
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs=-Xmx2g -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true :app:assembleDebug
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs=-Xmx2g -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true :app:assembleDebug :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest'
       - uses: actions/upload-artifact@v4
         with:
           name: BV300-integration-test-APK
