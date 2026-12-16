@@ -92,14 +92,70 @@ jobs:
             echo "::warning::Fallback MYVU lacks negotiatedEncryptMode; excluding its incompatible version test from this CI checkout."
             mv "$base/test/java/com/fersaiyan/cyanbridge/devices/meizumyvu/MyvuVersionAnswerTest.kt" /tmp/
           fi
-      - name: Build arm64 test APK
+      - name: Restore release signing credentials if configured
+        env:
+          BV300_KEYSTORE_BASE64: ${{ secrets.BV300_KEYSTORE_BASE64 }}
+          BV300_STORE_PASSWORD: ${{ secrets.BV300_STORE_PASSWORD }}
+          BV300_KEY_ALIAS: ${{ secrets.BV300_KEY_ALIAS }}
+          BV300_KEY_PASSWORD: ${{ secrets.BV300_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BV300_KEYSTORE_BASE64" ] || [ -z "$BV300_STORE_PASSWORD" ] || [ -z "$BV300_KEY_ALIAS" ] || [ -z "$BV300_KEY_PASSWORD" ]; then
+            echo "::warning::Persistent release signing credentials are not configured. Producing unsigned release for audit only."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$BV300_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/bv300-release.jks"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          def esc(s):
+              return ''.join('\\u%04x' % ord(c) for c in s) if all(ord(c) <= 65535 for c in s) else ''.join('\\u%04x' % int.from_bytes(s.encode('utf-16-be')[i:i+2], 'big') for i in range(0,len(s.encode('utf-16-be')),2))
+          values = {'storeFile': os.environ['RUNNER_TEMP'] + '/bv300-release.jks', 'storePassword': os.environ['BV300_STORE_PASSWORD'], 'keyAlias': os.environ['BV300_KEY_ALIAS'], 'keyPassword': os.environ['BV300_KEY_PASSWORD']}
+          Path('android/CyanBridge/keystore.properties').write_text(''.join(k+'='+esc(v)+'\n' for k,v in values.items()))
+          PY
+          echo "BV300_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+      - name: Build arm64 release and run GPT protocol tests
         working-directory: android/CyanBridge
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs=-Xmx2g -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true :app:assembleDebug :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest'
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs=-Xmx2g -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true -PreleaseWithoutNpu=true :app:assembleRelease :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest'
+      - name: Audit release APK and merged manifest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bv300-audit"
+          out="$RUNNER_TEMP/bv300-audit"
+          apk="$(find android/CyanBridge/app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          test -n "$apk"
+          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          unzip -t "$apk" > "$out/crc.txt"
+          sha256sum "$apk" > "$out/sha256.txt"
+          "$bt/aapt" dump permissions "$apk" > "$out/permissions.txt"
+          "$bt/aapt" dump badging "$apk" > "$out/badging.txt"
+          "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$out/manifest.txt"
+          if grep -E 'android.permission.(READ_CALENDAR|WRITE_CALENDAR|SYSTEM_ALERT_WINDOW|READ_SMS|RECEIVE_SMS|READ_CALL_LOG|REQUEST_INSTALL_PACKAGES|BIND_ACCESSIBILITY_SERVICE)' "$out/permissions.txt"; then
+            echo "::error::Unexpected sensitive permission in merged APK"; exit 1
+          fi
+          if grep -E 'NotificationForwarderService|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE' "$out/manifest.txt"; then
+            echo "::error::Unexpected privileged service in merged APK"; exit 1
+          fi
+          if grep -q 'application-debuggable' "$out/badging.txt"; then
+            echo "::error::Release is debuggable"; exit 1
+          fi
+          grep -q "native-code: 'arm64-v8a'" "$out/badging.txt"
+          if [ "${BV300_RELEASE_SIGNED:-false}" = true ]; then
+            "$bt/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
+            cp "$apk" "$out/BV300-Gemini-GPT-release.apk"
+          else
+            echo 'Unsigned: audit only; not installable.' > "$out/signature.txt"
+          fi
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: BV300-integration-test-APK
-          path: android/CyanBridge/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+          name: BV300-release-security-audit
+          path: ${{ runner.temp }}/bv300-audit/
+          if-no-files-found: warn
           retention-days: 7
+      - name: Remove release signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/bv300-release.jks" android/CyanBridge/keystore.properties
