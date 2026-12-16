@@ -21,6 +21,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.fersaiyan.cyanbridge.MainActivity
 import com.fersaiyan.cyanbridge.R
+import com.fersaiyan.cyanbridge.network.InternetRoute
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
@@ -41,7 +42,18 @@ class GptRealtimeService : Service() {
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val manager by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    // Keep the internet WebSocket off the glasses-only Wi-Fi Direct network.
+    // Lazy initialization waits until the Android Service has an attached context.
+    private val httpDelegate = lazy {
+        OkHttpClient.Builder()
+            .socketFactory(InternetRoute.socketFactory(applicationContext))
+            .dns(InternetRoute.dns(applicationContext))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+    private val http by httpDelegate
     private val resampler = GptRealtimeProtocol.Resampler()
     private val playEpoch = AtomicInteger()
     private data class Playback(val epoch: Int, val bytes: ByteArray)
@@ -322,8 +334,10 @@ class GptRealtimeService : Service() {
         socket?.close(1000, "session ended"); socket = null
         wake?.let { if (it.isHeld) it.release() }
         audioScope.cancel(); scope.cancel()
-        http.dispatcher.executorService.shutdown()
-        http.connectionPool.evictAll()
+        if (httpDelegate.isInitialized()) {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
         super.onDestroy()
     }
 
