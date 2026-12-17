@@ -75,6 +75,13 @@ fun AccessibleSettingsScreen(
             onBack = null,
             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding),
         ) {
+            if (actions.bv300AiSettingsAvailable) {
+                BigButton(
+                    "BV300 AI 설정 · Gemini / GPT",
+                    onClick = actions::openBv300AiSettings,
+                    testTag = "a11y_settings_bv300_ai",
+                )
+            }
             SectionHeading(stringResource(Res.string.a11y_settings_ai))
             // Same rules as the standard picker (2.6.0): Pro without an active plan opens the subscription instead.
             val selectedProvider = AgentProviderAvailability.effective(state.providerType, state.availableProviders)

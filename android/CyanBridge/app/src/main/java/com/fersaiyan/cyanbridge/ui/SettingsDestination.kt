@@ -14,9 +14,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.Button
 import com.fersaiyan.cyanbridge.ai.live.Bv300AiSettings
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -91,6 +88,8 @@ import java.util.Date
 import java.util.Locale
 
 class SettingsDestination : NavScreen(), SettingsScreenActions {
+    override val bv300AiSettingsAvailable: Boolean get() = true
+    override fun openBv300AiSettings() = Bv300AiSettings.show(activity)
 
     private var settingsUiState by mutableStateOf(SettingsUiState(taskerIntegrationsAvailable = true))
     private var expandedSections by mutableStateOf<Set<SettingsSection>>(emptySet())
@@ -144,20 +143,12 @@ class SettingsDestination : NavScreen(), SettingsScreenActions {
         }
         refreshSettingsUi()
         setContent {
-            Column {
-                Button(
-                    onClick = { Bv300AiSettings.show(activity) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("BV300 AI 설정 · Gemini / GPT") }
-                Box(Modifier.weight(1f)) {
-                    SettingsScreen(
-                        state = settingsUiState,
-                        expandedSections = expandedSections,
-                        onToggleSection = ::toggleSection,
-                        actions = this@SettingsDestination,
-                    )
-                }
-            }
+            SettingsScreen(
+                state = settingsUiState,
+                expandedSections = expandedSections,
+                onToggleSection = ::toggleSection,
+                actions = this@SettingsDestination,
+            )
         }
     }
 

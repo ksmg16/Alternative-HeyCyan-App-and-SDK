@@ -175,6 +175,8 @@ interface SettingsScreenActions {
     fun setVisionAssistanceEnabled(enabled: Boolean) = Unit
     fun setMediaSyncFlow(flow: GlassesSyncFlow?) = Unit
     fun openGlassesControls() = Unit
+    val bv300AiSettingsAvailable: Boolean get() = false
+    fun openBv300AiSettings() = Unit
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalResourceApi::class)
@@ -229,6 +231,18 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // The host-specific AI action must be inside the safe, scrollable Scaffold content.
+            if (actions.bv300AiSettingsAvailable) {
+                item {
+                    QuickActionCard(
+                        title = "BV300 AI 설정 · Gemini / GPT",
+                        subtitle = "실시간 AI 엔진 선택 및 마스터 프롬프트 설정",
+                        actionLabel = stringResource(Res.string.action_open),
+                        onClick = actions::openBv300AiSettings,
+                        testTag = "settings_bv300_ai",
+                    )
+                }
+            }
             if (!accessible && !state.visionAssistanceEnabled) {
                 // First item, so a screen reader finds it at once; the app switches as soon as it is on.
                 item {
