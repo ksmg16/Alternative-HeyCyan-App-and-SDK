@@ -119,7 +119,12 @@ jobs:
         working-directory: android/CyanBridge
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --no-configuration-cache --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" -Pkotlin.daemon.jvmargs=-Xmx2g -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true -PreleaseWithoutNpu=true :app:assembleRelease :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest'
+          # Kotlin backend ran out of heap in run 49934346375. Compile serially
+          # with more Kotlin heap and separate release and test Gradle invocations.
+          free -h
+          common=(--no-daemon --no-configuration-cache --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" "-Pkotlin.daemon.jvmargs=-Xmx4g" -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true -PreleaseWithoutNpu=true)
+          ./gradlew "${common[@]}" :app:assembleRelease
+          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest'
       - name: Audit release APK and merged manifest
         run: |
           set -euo pipefail
