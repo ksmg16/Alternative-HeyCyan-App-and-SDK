@@ -45,7 +45,7 @@ class GptRealtimeService : Service() {
     // Keep the internet WebSocket off the glasses-only Wi-Fi Direct network.
     // Lazy initialization waits until the Android Service has an attached context.
     private val httpDelegate = lazy {
-        OkHttpClient.Builder()
+        LiveCloudTransport.secure(OkHttpClient.Builder())
             .socketFactory(InternetRoute.socketFactory(applicationContext))
             .dns(InternetRoute.dns(applicationContext))
             .connectTimeout(10, TimeUnit.SECONDS)

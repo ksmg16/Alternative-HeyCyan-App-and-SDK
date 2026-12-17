@@ -7,6 +7,13 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class GptRealtimeProtocolTest {
+    @Test fun liveCloudTransportRequiresTlsAndRejectsRedirects() {
+        val client = LiveCloudTransport.secure(okhttp3.OkHttpClient.Builder()).build()
+        assertTrue(client.connectionSpecs.all { it.isTls })
+        assertFalse(client.followRedirects)
+        assertFalse(client.followSslRedirects)
+    }
+
     @Test fun setupUsesGaPcmAndVoice() {
         val event = GptRealtimeProtocol.sessionUpdate("한국어로 답하세요")
         assertEquals("session.update", event.getString("type"))

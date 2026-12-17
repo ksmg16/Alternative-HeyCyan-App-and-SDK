@@ -6,6 +6,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.fersaiyan.cyanbridge.agent.ProSubscriptionAiPrefs
+import com.fersaiyan.cyanbridge.devices.DeviceProfileStore
+import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
 import com.fersaiyan.cyanbridge.ai.speaker.LiveSpeakerGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,7 +115,7 @@ class GeminiLiveClient(
     }
 
     private val effectiveTokenProvider: GeminiLiveTokenProvider by lazy {
-        tokenProvider ?: DefaultGeminiLiveTokenProvider(appContext, http)
+        tokenProvider ?: DefaultGeminiLiveTokenProvider(appContext, http) { session.systemPrompt }
     }
     private var socket: WebSocket? = null
     /** Bumped for every new socket and when a window is rotated: callbacks of older sockets are ignored. */
@@ -179,7 +181,9 @@ class GeminiLiveClient(
         // Store for setup to match token's bidiGenerateContentSetup
         session.language = language.ifBlank { "en" }
         session.imagePrompt = imagePrompt
-        session.systemPrompt = ProSubscriptionAiPrefs.getSystemPrompt(appContext)
+        session.systemPrompt = if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) {
+            Bv300AiSettings.prompt(appContext)
+        } else ProSubscriptionAiPrefs.getSystemPrompt(appContext)
         setState(GeminiLiveState.REQUESTING_TOKEN, "Requesting secure Live session")
         Log.i(TAG, "Live start requested language=$language prompt_chars=${imagePrompt.length}")
         // The microphone opens while the token and the socket are set up; what it hears before
@@ -925,7 +929,7 @@ class GeminiLiveClient(
             language = session.language,
             imagePrompt = session.imagePrompt,
             systemPrompt = session.systemPrompt,
-            storedSystemPrompt = { ProSubscriptionAiPrefs.getSystemPrompt(appContext) },
+            storedSystemPrompt = { session.systemPrompt },
             tools = sessionTools,
         )
         // Do not log the user-provided system instruction or session-resumption handle.

@@ -5,6 +5,7 @@ import com.fersaiyan.cyanbridge.ai.router.UrlConnectionHttpTransport
 import com.fersaiyan.cyanbridge.network.InternetRoute
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
+import okhttp3.ConnectionSpec
 
 /**
  * The one OkHttp client of every Live session: its WebSocket and its relay calls (token, renewal,
@@ -20,7 +21,7 @@ internal object GeminiLiveHttp {
         client ?: build(context.applicationContext).also { client = it }
     }
 
-    private fun build(appContext: Context): OkHttpClient = UrlConnectionHttpTransport.client.newBuilder()
+    private fun build(appContext: Context): OkHttpClient = LiveCloudTransport.secure(UrlConnectionHttpTransport.client.newBuilder())
         // Live video binds the process to the glasses' Wi-Fi Direct network (no internet): the
         // websocket, token and relay reports must still use the phone's internet network.
         .socketFactory(InternetRoute.socketFactory(appContext))
@@ -29,4 +30,15 @@ internal object GeminiLiveHttp {
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
+}
+
+/** The glasses' local media server is HTTP. Cloud AI must never use that exception:
+ * don't send prompts, audio, images or authentication over cleartext or through redirects.
+ * Default platform TLS certificate and hostname verification remain enabled.
+ */
+internal object LiveCloudTransport {
+    fun secure(builder: OkHttpClient.Builder): OkHttpClient.Builder = builder
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+        .followRedirects(false)
+        .followSslRedirects(false)
 }

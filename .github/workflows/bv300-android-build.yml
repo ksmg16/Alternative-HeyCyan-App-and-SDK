@@ -207,7 +207,7 @@ jobs:
           free -h
           common=(--no-daemon --no-configuration-cache --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" "-Pkotlin.daemon.jvmargs=-Xmx4g" -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true -PreleaseWithoutNpu=true)
           ./gradlew "${common[@]}" :app:assembleRelease
-          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest' --tests '*MoyoungW620ManagerTest'
+          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest' --tests '*GeminiLiveDirectTokenTest' --tests '*MoyoungW620ManagerTest'
       - name: Audit release APK and merged manifest
         run: |
           set -euo pipefail
@@ -221,7 +221,7 @@ jobs:
           "$bt/aapt" dump permissions "$apk" > "$out/permissions.txt"
           "$bt/aapt" dump badging "$apk" > "$out/badging.txt"
           "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$out/manifest.txt"
-          if grep -E 'android.permission.(READ_CALENDAR|WRITE_CALENDAR|SYSTEM_ALERT_WINDOW|READ_SMS|RECEIVE_SMS|READ_CALL_LOG|REQUEST_INSTALL_PACKAGES|BIND_ACCESSIBILITY_SERVICE)' "$out/permissions.txt"; then
+          if grep -E 'android.permission.(READ_CALENDAR|WRITE_CALENDAR|SYSTEM_ALERT_WINDOW|READ_SMS|RECEIVE_SMS|READ_CALL_LOG|REQUEST_INSTALL_PACKAGES|BIND_ACCESSIBILITY_SERVICE|ANSWER_PHONE_CALLS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)' "$out/permissions.txt"; then
             echo "::error::Unexpected sensitive permission in merged APK"; exit 1
           fi
           if grep -E 'NotificationForwarderService|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE' "$out/manifest.txt"; then

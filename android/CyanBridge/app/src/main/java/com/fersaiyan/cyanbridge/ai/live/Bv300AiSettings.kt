@@ -49,7 +49,7 @@ object Bv300AiSettings {
         }
         panel.addView(key)
         val promptField = EditText(activity).apply {
-            hint = "GPT 마스터 프롬프트"
+            hint = "Gemini / GPT 공통 마스터 프롬프트"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             setText(prompt(activity))
             minLines = 3

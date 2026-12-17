@@ -76,6 +76,20 @@ class GeminiLiveProtocolTest {
 
     // endregion
 
+    @Test
+    fun `BV300 prompt matches the token request, direct setup and GPT instructions`() {
+        val prompt = "한국어로 간결하게 답하고 확인할 수 없는 것은 추측하지 마세요."
+        val body = JSONObject(LiveTokenResponses.requestBody("ko-KR", "사진 설명", prompt, emptyList(), "free", null))
+        assertEquals(prompt, body.getString("system_prompt"))
+        val setup = JSONObject(GeminiLiveProtocol.buildSetup(config(), null, "ko-KR", "사진 설명", prompt) {
+            error("Session prompt must not be reread")
+        }.json)
+        val instruction = setup.getJSONObject("setup").getJSONObject("systemInstruction")
+            .getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(instruction.startsWith(prompt))
+        assertEquals(prompt, GptRealtimeProtocol.sessionUpdate(prompt).getJSONObject("session").getString("instructions"))
+    }
+
     // region connect request
 
     @Test

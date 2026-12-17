@@ -69,15 +69,8 @@ class BatteryOptimizationGuideDestination : NavScreen() {
             return
         }
 
-        try {
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-            )
-        } catch (_: ActivityNotFoundException) {
-            openBatteryOptimizationList()
-        }
+        // Do not request a battery-optimization exemption. Leave normal OS controls to the user.
+        openAppInfo()
     }
 
     private fun openBatteryOptimizationList() {

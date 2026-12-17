@@ -101,6 +101,8 @@ interface GeminiLiveTokenProvider {
 class DefaultGeminiLiveTokenProvider(
     private val appContext: Context,
     private val http: OkHttpClient = GeminiLiveHttp.client(appContext),
+    // A client passes the same immutable-in-session prompt used in its WebSocket setup.
+    private val sessionPrompt: () -> String = { ProSubscriptionAiPrefs.getSystemPrompt(appContext) },
 ) : GeminiLiveTokenProvider {
     /**
      * The stored account token and plan are used without asking the relay for the account first
@@ -156,7 +158,7 @@ class DefaultGeminiLiveTokenProvider(
         val body = LiveTokenResponses.requestBody(
             language = language,
             imagePrompt = imagePrompt,
-            systemPrompt = ProSubscriptionAiPrefs.getSystemPrompt(appContext),
+            systemPrompt = sessionPrompt(),
             tools = tools,
             mode = mode,
             renewal = renewal,
