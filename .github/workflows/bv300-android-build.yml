@@ -153,9 +153,19 @@ jobs:
             "$bt/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
             grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$out/signature.txt"
             expected="$(cat "$RUNNER_TEMP/bv300-expected-cert.sha256")"
-            actual="$(awk -F ': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' "$out/signature.txt" | tr -d ':\r')"
-            test -n "$expected" && test "$actual" = "$expected"
-            "$bt/zipalign" -c -P 16 4 "$apk" > "$out/alignment.txt"
+            # Recent apksigner labels the certificate "V2 Signer:", not "Signer #1".
+            # Extract only the certificate digest, never the public-key digest.
+            actual="$(awk '/^(V2 Signer:|Signer #1) certificate SHA-256 digest:/ {sub(/^.*digest: /, ""); print tolower($0)}' "$out/signature.txt" | tr -d ':\r')"
+            if ! [[ "$expected" =~ ^[0-9a-f]{64}$ && "$actual" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Could not extract a single valid SHA-256 certificate digest."
+              exit 1
+            fi
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::Release certificate fingerprint does not match registered key."
+              exit 1
+            fi
+            echo "Release signing certificate fingerprint matches registered key."
+            "$bt/zipalign" -c -P 16 4 "$apk" > "$out/alignment.txt" || { echo "::error::APK alignment verification failed."; exit 1; }
             cp "$apk" "$out/BV300-Gemini-GPT-release.apk"
             (cd "$out" && sha256sum BV300-Gemini-GPT-release.apk > sha256.txt)
           else
