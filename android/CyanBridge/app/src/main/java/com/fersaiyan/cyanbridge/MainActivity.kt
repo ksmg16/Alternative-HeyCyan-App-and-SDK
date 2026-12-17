@@ -93,8 +93,6 @@ import kotlinx.coroutines.isActive
 import java.io.File
 import java.net.URL
 import kotlinx.coroutines.delay
-import android.provider.Settings
-import android.net.Uri
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -423,7 +421,6 @@ class MainActivity : AppCompatActivity() {
 
     // AI Hijack settings
     private var isAiHijackEnabled = true // Default to enabled
-    private var overlayPermissionPromptShown = false
     private var isImageAssistantMode = true // Use assistant vs share intent
 
     // Must outlive Activity destruction long enough to confirm P2P teardown.
@@ -1056,16 +1053,7 @@ class MainActivity : AppCompatActivity() {
             requestBluetoothPermission(this, BluetoothPermissionCallback())
         }
 
-        // Check for Overlay permission needed for background launch
-        if (isAiHijackEnabled && !Settings.canDrawOverlays(this) && !overlayPermissionPromptShown) {
-            overlayPermissionPromptShown = true
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivityForResult(intent, 1234)
-            Toast.makeText(this, "Please enable Overlay permission for background AI", Toast.LENGTH_LONG).show()
-        }
+        // This release intentionally omits SYSTEM_ALERT_WINDOW. Never send users to an unavailable overlay setting.
 
         refreshAiQueryButtonsState()
         refreshGeminiLiveImageDelay()
