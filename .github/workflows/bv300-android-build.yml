@@ -114,8 +114,9 @@ jobs:
           values = {'storeFile': os.environ['RUNNER_TEMP'] + '/bv300-release.jks', 'storePassword': os.environ['BV300_STORE_PASSWORD'], 'keyAlias': os.environ['BV300_KEY_ALIAS'], 'keyPassword': os.environ['BV300_KEY_PASSWORD']}
           Path('android/CyanBridge/keystore.properties').write_text(''.join(k+'='+esc(v)+'\n' for k,v in values.items()))
           PY
+          keytool -exportcert -keystore "$RUNNER_TEMP/bv300-release.jks" -alias "$BV300_KEY_ALIAS" -storepass:env BV300_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1 > "$RUNNER_TEMP/bv300-expected-cert.sha256"
           echo "BV300_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
-      - name: Build arm64 release and run GPT protocol tests
+      - name: Build arm64 release and run AI and MoYoung unit tests
         working-directory: android/CyanBridge
         run: |
           chmod +x gradlew
@@ -124,7 +125,7 @@ jobs:
           free -h
           common=(--no-daemon --no-configuration-cache --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" "-Pkotlin.daemon.jvmargs=-Xmx4g" -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true -PreleaseWithoutNpu=true)
           ./gradlew "${common[@]}" :app:assembleRelease
-          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest'
+          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest' --tests '*MoyoungW620ManagerTest'
       - name: Audit release APK and merged manifest
         run: |
           set -euo pipefail
@@ -150,10 +151,24 @@ jobs:
           grep -q "native-code: 'arm64-v8a'" "$out/badging.txt"
           if [ "${BV300_RELEASE_SIGNED:-false}" = true ]; then
             "$bt/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
+            grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$out/signature.txt"
+            expected="$(cat "$RUNNER_TEMP/bv300-expected-cert.sha256")"
+            actual="$(awk -F ': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' "$out/signature.txt" | tr -d ':\r')"
+            test -n "$expected" && test "$actual" = "$expected"
+            "$bt/zipalign" -c -P 16 4 "$apk" > "$out/alignment.txt"
             cp "$apk" "$out/BV300-Gemini-GPT-release.apk"
+            (cd "$out" && sha256sum BV300-Gemini-GPT-release.apk > sha256.txt)
           else
             echo 'Unsigned: audit only; not installable.' > "$out/signature.txt"
           fi
+      - name: Upload verified signed APK
+        if: success() && env.BV300_RELEASE_SIGNED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BV300-Gemini-GPT-signed-release
+          path: ${{ runner.temp }}/bv300-audit/BV300-Gemini-GPT-release.apk
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -161,6 +176,14 @@ jobs:
           path: ${{ runner.temp }}/bv300-audit/
           if-no-files-found: warn
           retention-days: 7
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BV300-unit-test-reports
+          path: android/CyanBridge/app/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
+          retention-days: 7
       - name: Remove release signing files
         if: always()
-        run: rm -f "$RUNNER_TEMP/bv300-release.jks" android/CyanBridge/keystore.properties
+        run: rm -f "$RUNNER_TEMP/bv300-release.jks" "$RUNNER_TEMP/bv300-expected-cert.sha256" android/CyanBridge/keystore.properties
