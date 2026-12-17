@@ -220,6 +220,18 @@ jobs:
           sha256sum "$apk" > "$out/sha256.txt"
           "$bt/aapt" dump permissions "$apk" > "$out/permissions.txt"
           "$bt/aapt" dump badging "$apk" > "$out/badging.txt"
+          # The app uses the Groovy build.gradle, not the parallel .kts file.
+          # Refuse to publish if the signed APK version differs from the actual build configuration.
+          config="android/CyanBridge/app/build.gradle"
+          expected_code="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$config")"
+          expected_name="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' "$config")"
+          test -n "$expected_code" && test -n "$expected_name"
+          grep -F "versionCode='$expected_code' versionName='$expected_name'" "$out/badging.txt"
+          # Both build script versions must agree; version-only edits to an unused script are not releases.
+          if [ -f "${config}.kts" ]; then
+            grep -F "versionCode = $expected_code" "${config}.kts"
+            grep -F "versionName = \"$expected_name\"" "${config}.kts"
+          fi
           "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml > "$out/manifest.txt"
           if grep -E 'android.permission.(READ_CALENDAR|WRITE_CALENDAR|SYSTEM_ALERT_WINDOW|READ_SMS|RECEIVE_SMS|READ_CALL_LOG|REQUEST_INSTALL_PACKAGES|BIND_ACCESSIBILITY_SERVICE|ANSWER_PHONE_CALLS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)' "$out/permissions.txt"; then
             echo "::error::Unexpected sensitive permission in merged APK"; exit 1
