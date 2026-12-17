@@ -163,7 +163,7 @@ internal class GeminiLiveAudioIo(
             DeviceClass.TUNEBUDS -> com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager.getInstance(appContext).isConnected()
             else -> false
         }
-        val chosen = if (route == GeminiLiveInput.GLASSES_BLE_MIC && !connected) GeminiLiveInput.PHONE_HEADSET else route
+        val chosen = if (route == GeminiLiveInput.GLASSES_BLE_MIC && !connected && deviceClass != DeviceClass.MOYOUNG_W620) GeminiLiveInput.PHONE_HEADSET else route
         Log.i(TAG, "Live input route=$chosen class=$deviceClass")
         return chosen
     }
@@ -175,6 +175,7 @@ internal class GeminiLiveAudioIo(
      */
     fun startGlassesMicInput(onPcm: (ByteArray) -> Unit, onUnavailable: () -> Unit) {
         val microphone: VendorPcmMicrophone = when (DeviceProfileStore.selectedClass(appContext)) {
+            DeviceClass.MOYOUNG_W620 -> com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).dialogueMicrophone()
             DeviceClass.HEY_CYAN -> HeyCyanBleMicrophone()
             DeviceClass.TUNEBUDS -> com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsSppMicrophone(
                 com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager.getInstance(appContext),
@@ -194,7 +195,7 @@ internal class GeminiLiveAudioIo(
                 throw cancelled
             } catch (error: Exception) {
                 glassesMicOpened?.complete(false)
-                Log.w(TAG, "Glasses BLE microphone unavailable (${error.message}); Live falls back to the headset (SCO) route")
+                Log.w(TAG, "Glasses BLE microphone unavailable (${error.message})")
                 microphone.close(EYEVUE_OWNER)
                 if (glassesMic === microphone) {
                     glassesMic = null

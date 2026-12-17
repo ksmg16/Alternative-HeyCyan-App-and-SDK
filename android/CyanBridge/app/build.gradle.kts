@@ -1,0 +1,573 @@
+import java.time.Duration
+import org.gradle.api.artifacts.transform.CacheableTransform
+import org.gradle.api.artifacts.transform.InputArtifact
+import org.gradle.api.artifacts.transform.TransformAction
+import org.gradle.api.artifacts.transform.TransformOutputs
+import org.gradle.api.artifacts.transform.TransformParameters
+import org.gradle.api.attributes.Attribute
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
+import org.gradle.api.file.FileSystemLocation
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose.compiler)
+}
+
+/** LibVLC's old STL cannot satisfy Meta fbjni. Keep VLC code, use the shared modern STL. */
+@CacheableTransform
+abstract class VlcWithoutBundledStl implements TransformAction<TransformParameters.None> {
+    @InputArtifact
+    @PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract Provider<FileSystemLocation> getInputArtifact()
+
+    @Override
+    void transform(TransformOutputs outputs) {
+        def input = inputArtifact.get().asFile
+        if (!(input.name.contains('libvlc-all') || input.name.startsWith('libvlc-cyan'))) {
+            outputs.file(input)
+            return
+        }
+        def output = outputs.file(input.name.replace('.aar', '-external-stl.aar'))
+        new ZipInputStream(new FileInputStream(input)).withCloseable { source ->
+            new ZipOutputStream(new FileOutputStream(output)).withCloseable { target ->
+                ZipEntry entry
+                while ((entry = source.nextEntry) != null) {
+                    if (!(entry.name ==~ /jni\/[^\/]+\/libc\+\+_shared\.so/)) {
+                        def copy = new ZipEntry(entry.name)
+                        copy.time = 0
+                        target.putNextEntry(copy)
+                        source.transferTo(target)
+                        target.closeEntry()
+                    }
+                    source.closeEntry()
+                }
+            }
+        }
+    }
+}
+
+def vlcStlAttribute = Attribute.of('com.fersaiyan.cyanbridge.vlc-stl', String)
+dependencies {
+    artifactTypes.maybeCreate('aar').attributes.attribute(vlcStlAttribute, 'bundled')
+    registerTransform(VlcWithoutBundledStl) {
+        from.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, 'aar').attribute(vlcStlAttribute, 'bundled')
+        to.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, 'aar').attribute(vlcStlAttribute, 'external')
+    }
+}
+
+configurations.configureEach {
+    if (name.endsWith('RuntimeClasspath')) attributes.attribute(vlcStlAttribute, 'external')
+    // Full protobuf includes GeneratedMessageLite and is required by the MoYoung SDK's
+    // GeneratedMessage classes. Do not package Meta DAT's duplicate javalite runtime.
+    exclude group: 'com.google.protobuf', module: 'protobuf-javalite'
+    resolutionStrategy {
+        // Compose Foundation 1.13 needs androidx.core 1.19 (compile SDK 37).
+        force 'androidx.core:core:1.19.0'
+        force 'androidx.core:core-ktx:1.19.0'
+    }
+}
+
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localProperties.load(new FileInputStream(localPropertiesFile))
+}
+def testAbi = providers.gradleProperty("testAbi").orNull
+// Meta Wearables DAT: on Maven Central since 1.0 (no GitHub Packages token). 1.1.0 = 2026-11-20.
+def metaDatVersion = "1.1.0"
+// LiteRT-LM runtime line. 0.18.0 adds EmbeddingEngine (EmbeddingGemma 2 text/audio)
+// and ModelInfo; version-specific calls live in src/litertlm<version>/java.
+// Default 0.20.0 since 2026-11-24 (owner decision, for Qwen3.5 LiteRT-LM): same LiteRT 2.4.0 + QAIRT 2.52 NPU stack
+// as 0.19.1, which was device-tested on six NPU phones and in CPU/GPU chat on four (docs/NPU_ON_DEVICE.md); 0.20.0
+// itself still needs that NPU device recheck. 0.16.0, 0.18.0 and 0.19.1 stay selectable.
+def liteRtLmVersion = providers.gradleProperty("liteRtLmVersion").getOrElse("0.20.0")
+// 0.20.0: new Conversations on a reused Engine start from a zeroed state (LiteRT-LM e1f86b0, issue #3165), which
+// Qwen3.5 (gated-delta recurrent state) needs; the catalog offers Qwen3.5 LiteRT-LM packages only on 0.20.0+.
+if (!(liteRtLmVersion in ["0.16.0", "0.18.0", "0.19.1", "0.20.0"])) throw new GradleException("Unsupported liteRtLmVersion: $liteRtLmVersion")
+if (providers.gradleProperty("localLiteRtLmAarPath").orNull != null && liteRtLmVersion != "0.20.0") {
+    throw new GradleException("-PlocalLiteRtLmAarPath (patched LiteRT-LM) is built from 0.20.0 sources")
+}
+// LiteRT each LiteRT-LM line links statically; NPU dispatch libraries must come from the same LiteRT (the vendor
+// dispatch ABI changed in 2.4.0: GetApi -> QueryInterface, and 0.19.x refuses legacy libraries).
+def liteRtForLiteRtLm = ["0.18.0": "2.3.0", "0.19.1": "2.4.0", "0.20.0": "2.4.0"]
+// The app's own LiteRT (Maven litert + litert-gpu) on every LiteRT-LM line.
+def walkingAidLiteRt = "2.4.0"
+// Qualcomm NPU runtime AAR from tools/litert-npu/package_npu_aar.py (LiteRT CompiledModel,
+// dispatch library and one QAIRT runtime). Opt-in: Qualcomm binaries are not committed.
+def localLiteRtNpuAarPath = providers.gradleProperty("localLiteRtNpuAarPath").orNull
+// A locally built LiteRT-LM AAR (patched runtime); overrides the pinned release below.
+def localLiteRtLmAarPath = providers.gradleProperty("localLiteRtLmAarPath").orNull
+// CyanBridge-patched LiteRT-LM 0.20.0 (owner decision 2026-12-07): the default runtime, a pinned GitHub release asset
+// (Apache-2.0, modified; patches and build script in third_party/litert-lm-cyanbridge/). Downloaded once into the
+// Gradle user home by :app:downloadPatchedLiteRtLm, checked against its sha256 (a mismatch fails the build) and reused
+// offline afterwards. -PstockLiteRtLm=true builds against Maven litertlm-android:<liteRtLmVersion> instead.
+def patchedLiteRtLmTag = "litertlm-0.20.0-cyanbridge.1"
+def patchedLiteRtLmAsset = "litertlm-0.20.0-cyanbridge-22ef37b966.aar"
+def patchedLiteRtLmSha256 = "ad3f3993032df1cdccfd6ab4521ffb300b26c6e464f23bcde8b8331005e78bca"
+def patchedLiteRtLmUrl = "https://github.com/FerSaiyan/Alternative-HeyCyan-App-and-SDK/releases/download/$patchedLiteRtLmTag/$patchedLiteRtLmAsset"
+def patchedLiteRtLmFile = new File(gradle.gradleUserHomeDir, "caches/cyanbridge-litertlm/$patchedLiteRtLmTag/$patchedLiteRtLmAsset")
+def stockLiteRtLm = providers.gradleProperty("stockLiteRtLm").map { it != "false" }.getOrElse(false)
+// The pinned release is used when nothing else is asked for: 0.20.0, no local AAR, not -PstockLiteRtLm.
+def pinnedPatchedLiteRtLm = !stockLiteRtLm && localLiteRtLmAarPath == null && liteRtLmVersion == "0.20.0"
+// Patched API available (lazy vision, GPU weight config, state save/load): a local AAR or the pinned release.
+def patchedLiteRtLm = localLiteRtLmAarPath != null || pinnedPatchedLiteRtLm
+// Hybrid Meta DAT registration: every build type carries the registered Meta app id. Meta AI
+// ignores the id on its Developer Mode path and checks it for users invited to the release
+// channel, so one build serves both (Wearables.isDevMode tells which path was taken).
+// -PmetaDatZeroAppId builds the old developer-only setup (app id and client token "0").
+def metaDatZeroAppId = providers.gradleProperty("metaDatZeroAppId").map { it != "false" }.getOrElse(false)
+
+android {
+    namespace = "com.fersaiyan.cyanbridge"
+    // Compose 1.13 / Material 3 1.5 libraries require compile SDK 37.1. targetSdk stays 36.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
+    // Same NDK as :llama-runtime. AGP 9 defaults to NDK 28.2; when that NDK is not installed the
+    // debug-symbol strip step is skipped and the APK ships unstripped native libraries.
+    ndkVersion = "27.2.12479018"
+
+    defaultConfig {
+        applicationId = "com.fersaiyan.cyanbridge"
+        // Meta DAT declares minSdk 29.
+        minSdk = 29
+        targetSdk = 36
+        versionCode = 47
+        versionName = "2.6.5"
+        if (testAbi != null && !testAbi.trim().isEmpty()) {
+            ndk.abiFilters.add(testAbi.trim())
+        }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders = metaDatZeroAppId ? [
+                mwdat_application_id: "0",
+                mwdat_client_token: "0",
+        ] : [
+                mwdat_application_id: "1057183300587462",
+                mwdat_client_token: "AR|1057183300587462|77e92a3d9f02778279c80f220a2d81a2",
+        ]
+        // True only for -PmetaDatZeroAppId: registration can then only use Developer Mode.
+        buildConfigField "boolean", "META_DAT_DEVELOPER_CONFIGURATION", metaDatZeroAppId.toString()
+        buildConfigField "String", "META_DAT_SDK_VERSION", "\"${metaDatVersion}\""
+        buildConfigField "boolean", "SHARED_GEMMA_PROTOTYPE", (providers.gradleProperty("sharedGemmaPrototype").orNull == "true").toString()
+        buildConfigField "boolean", "LITERT_DECISION_PROTOTYPE", (providers.gradleProperty("liteRtDecisionPrototype").orNull == "true").toString()
+        buildConfigField "String", "LITERT_LM_VERSION", "\"${liteRtLmVersion}\""
+        buildConfigField "boolean", "LITERT_NPU_RUNTIME", (localLiteRtNpuAarPath != null).toString()
+        // The LiteRT-LM AAR is the CyanBridge-patched build (pinned release or -PlocalLiteRtLmAarPath).
+        buildConfigField "boolean", "LITERT_LM_LOCAL_AAR", patchedLiteRtLm.toString()
+
+        // Chapter 6: optional transcription API key (do not commit secrets).
+        def openAiKey = project.findProperty("OPENAI_API_KEY") ?: ""
+        buildConfigField "String", "OPENAI_API_KEY", "\"${openAiKey}\""
+
+        // HeyCyan server-ticket auth (glasses command-gate unlock via the vendor's own signing server).
+        // All four are injected at build time (Gradle property / local.properties / CI secret) and are
+        // EMPTY by default, so a clean build ships the feature inert. The signing key itself is fetched
+        // at runtime from encryption/getGlassesKey using HEYCYAN_AUTH_TOKEN; only the base URL, app id
+        // and token are needed here. Do not commit real values.
+        // A Gradle property (-P, gradle.properties, ORG_GRADLE_PROJECT_*) wins; otherwise local.properties.
+        def heyCyanAuth = { String name -> project.findProperty(name) ?: localProperties.getProperty(name, "") }
+        def heyCyanAuthBaseUrl = heyCyanAuth("HEYCYAN_AUTH_BASE_URL")
+        def heyCyanAuthAltBaseUrl = heyCyanAuth("HEYCYAN_AUTH_ALT_BASE_URL")
+        def heyCyanAuthAppId = heyCyanAuth("HEYCYAN_AUTH_APP_ID")
+        def heyCyanAuthToken = heyCyanAuth("HEYCYAN_AUTH_TOKEN")
+        buildConfigField "String", "HEYCYAN_AUTH_BASE_URL", "\"${heyCyanAuthBaseUrl}\""
+        buildConfigField "String", "HEYCYAN_AUTH_ALT_BASE_URL", "\"${heyCyanAuthAltBaseUrl}\""
+        buildConfigField "String", "HEYCYAN_AUTH_APP_ID", "\"${heyCyanAuthAppId}\""
+        buildConfigField "String", "HEYCYAN_AUTH_TOKEN", "\"${heyCyanAuthToken}\""
+        // Test-rig knob: longer reply timeout for the device-auth (0x72) exchange when the glasses are a slow
+        // simulator. 0 (default) keeps the normal command timeout.
+        def heyCyanAuthExchangeTimeoutMs = project.findProperty("HEYCYAN_AUTH_EXCHANGE_TIMEOUT_MS") ?: "0"
+        buildConfigField "long", "HEYCYAN_AUTH_EXCHANGE_TIMEOUT_MS", "${heyCyanAuthExchangeTimeoutMs}L"
+
+        def proCheapSku = project.findProperty("PRO_CHEAP_SKU") ?: "pro_cheap"
+        def proStandardSku = project.findProperty("PRO_STANDARD_SKU") ?: "pro_standard"
+        def proMaxSku = project.findProperty("PRO_MAX_SKU") ?: "pro_max"
+        // Never fall back to the first Play offer. Configure a base plan for each product,
+        // and an offer ID only when that specific promotional offer should be purchased.
+        def proCheapBasePlanId = project.findProperty("PRO_CHEAP_BASE_PLAN_ID") ?: "pro-cheap"
+        def proStandardBasePlanId = project.findProperty("PRO_STANDARD_BASE_PLAN_ID") ?: "pro-standard"
+        def proMaxBasePlanId = project.findProperty("PRO_MAX_BASE_PLAN_ID") ?: "pro-max"
+        def proCheapOfferId = project.findProperty("PRO_CHEAP_OFFER_ID") ?: ""
+        def proStandardOfferId = project.findProperty("PRO_STANDARD_OFFER_ID") ?: ""
+        def proMaxOfferId = project.findProperty("PRO_MAX_OFFER_ID") ?: ""
+        def proMonthlySku = project.findProperty("PRO_MONTHLY_SKU") ?: "pro_monthly"
+        def proYearlySku = project.findProperty("PRO_YEARLY_SKU") ?: "pro_yearly"
+        def proVerifyUrl = project.findProperty("PRO_SUB_VERIFY_URL") ?: ""
+        def webSubscribeUrl = project.findProperty("WEB_SUBSCRIBE_URL") ?: ""
+        def webAllowedCountries = project.findProperty("WEB_SUB_ALLOWED_COUNTRIES") ?: ""
+        def donationUrl = project.findProperty("DONATION_URL") ?: "https://buymeacoffee.com/"
+        buildConfigField "String", "PRO_CHEAP_SKU", "\"${proCheapSku}\""
+        buildConfigField "String", "PRO_STANDARD_SKU", "\"${proStandardSku}\""
+        buildConfigField "String", "PRO_MAX_SKU", "\"${proMaxSku}\""
+        buildConfigField "String", "PRO_CHEAP_BASE_PLAN_ID", "\"${proCheapBasePlanId}\""
+        buildConfigField "String", "PRO_STANDARD_BASE_PLAN_ID", "\"${proStandardBasePlanId}\""
+        buildConfigField "String", "PRO_MAX_BASE_PLAN_ID", "\"${proMaxBasePlanId}\""
+        buildConfigField "String", "PRO_CHEAP_OFFER_ID", "\"${proCheapOfferId}\""
+        buildConfigField "String", "PRO_STANDARD_OFFER_ID", "\"${proStandardOfferId}\""
+        buildConfigField "String", "PRO_MAX_OFFER_ID", "\"${proMaxOfferId}\""
+        buildConfigField "String", "PRO_MONTHLY_SKU", "\"${proMonthlySku}\""
+        buildConfigField "String", "PRO_YEARLY_SKU", "\"${proYearlySku}\""
+        buildConfigField "String", "PRO_SUB_VERIFY_URL", "\"${proVerifyUrl}\""
+        buildConfigField "String", "WEB_SUBSCRIBE_URL", "\"${webSubscribeUrl}\""
+        buildConfigField "String", "WEB_SUB_ALLOWED_COUNTRIES", "\"${webAllowedCountries}\""
+        buildConfigField "String", "DONATION_URL", "\"${donationUrl}\""
+
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropertiesFile.exists()) {
+                storeFile = file(keystoreProperties["storeFile"])
+                storePassword = keystoreProperties["storePassword"]
+                keyAlias = keystoreProperties["keyAlias"]
+                keyPassword = keystoreProperties["keyPassword"]
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Sign debug builds with the release key when it is available, so debug and release
+            // builds can replace each other with `adb install -r` and keep app data. A signing-key
+            // change forces an uninstall, which wipes local_agent_memory, the recordings/DCIM files
+            // and the Keystore-wrapped Memory Vault key (encrypted screen OCR becomes unreadable).
+            // Use scripts/install_debug_keep_data.sh to install; opt out with -PcyanbridgeDefaultDebugKey.
+            if (keystorePropertiesFile.exists() && !project.hasProperty("cyanbridgeDefaultDebugKey")) {
+                signingConfig = signingConfigs.release
+            }
+        }
+        release {
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.release
+            }
+            // R8 shrinking (unused library code such as most Material icons) and resource
+            // shrinking. proguard-rules.pro keeps app and vendor-SDK code whole and turns off
+            // renaming and optimization, so behaviour and stack traces stay as before.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += ["-Xskip-metadata-version-check"]
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += ['**/libc++_shared.so']
+        }
+    }
+
+    // Opt-in per-ABI APK splits for direct-download (sideload) releases, so users fetch only
+    // the native libraries their device needs instead of the all-ABI universal APK. Gated on
+    // -PabiSplits so default builds, tests, and CI keep producing the single universal APK; the
+    // Play AAB always splits per device regardless. Build: ./gradlew -PabiSplits :app:assembleRelease
+    splits {
+        abi {
+            enable project.hasProperty('abiSplits')
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+            universalApk false
+        }
+    }
+
+    buildFeatures {
+        viewBinding = true
+        buildConfig = true
+        compose = true
+        aidl = true
+    }
+
+    sourceSets {
+        main {
+            java.srcDir("src/main/myvu-upstream/android/app/src/main/java")
+            assets.srcDir("src/main/myvu-upstream/android/app/src/main/assets")
+            java.exclude("com/myvu/client/ui/**")
+            java.exclude("com/myvu/client/service/MyvuService.java")
+            java.exclude("com/myvu/client/service/MirrorNotificationListener.java")
+            java.srcDir("src/litertlm${liteRtLmVersion.replace(".", "")}/java")
+            // CompiledModel NPU models need the NPU runtime AAR; otherwise a stub reports "unavailable".
+            java.srcDir(localLiteRtNpuAarPath != null ? "src/litertnpu/java" : "src/litertnpuoff/java")
+            // The patched LiteRT-LM's added API (lazy vision, GPU weight config); the stock runtime gets no-op stubs.
+            java.srcDir(patchedLiteRtLm ? "src/litertlmpatched/java" : "src/litertlmstock/java")
+        }
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
+
+    if (localLiteRtNpuAarPath != null) {
+        sourceSets {
+            androidTest {
+                java.srcDir("src/androidTestLitertNpu/java")
+            }
+        }
+        packaging {
+            jniLibs {
+                // The DSP loads the Hexagon skel through FastRPC from a real file, so
+                // native libraries must be extracted to nativeLibraryDir.
+                useLegacyPackaging = true
+                // Hexagon ELF: the NDK strip cannot process it.
+                keepDebugSymbols += ["**/libQnnHtpV*Skel.so"]
+            }
+        }
+    }
+}
+
+// The swapped source roots (src/litertlm<version>, src/litertnpu[off]) declare the same classes; switching
+// -PliteRtLmVersion or -PlocalLiteRtNpuAarPath left Kotlin's incremental compile with unresolved references
+// (LiteRtModelProbe, LiteRtEmbeddingFactory). A changed input property makes Gradle recompile from scratch.
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    inputs.property("liteRtSourceRoots", "litertlm${liteRtLmVersion}+" + (localLiteRtNpuAarPath != null ? "litertnpu" : "litertnpuoff") +
+        "+" + (patchedLiteRtLm ? "litertlmpatched" : "litertlmstock"))
+}
+
+// Fetches the pinned patched LiteRT-LM release asset once (Gradle user home) and verifies it; offline once cached.
+def downloadPatchedLiteRtLm = tasks.register("downloadPatchedLiteRtLm") {
+    description = "Downloads and verifies the pinned CyanBridge-patched LiteRT-LM AAR ($patchedLiteRtLmAsset)."
+    outputs.file(patchedLiteRtLmFile)
+    inputs.property("sha256", patchedLiteRtLmSha256)
+    def sha256Of = { File f ->
+        def md = java.security.MessageDigest.getInstance("SHA-256")
+        f.withInputStream { stream -> byte[] buf = new byte[1 << 16]; int n; while ((n = stream.read(buf)) > 0) md.update(buf, 0, n) }
+        md.digest().encodeHex().toString()
+    }
+    outputs.upToDateWhen { patchedLiteRtLmFile.isFile() && sha256Of(patchedLiteRtLmFile) == patchedLiteRtLmSha256 }
+    doLast {
+        if (patchedLiteRtLmFile.isFile() && sha256Of(patchedLiteRtLmFile) == patchedLiteRtLmSha256) return
+        patchedLiteRtLmFile.parentFile.mkdirs()
+        def part = new File(patchedLiteRtLmFile.path + ".part")
+        logger.lifecycle("Downloading $patchedLiteRtLmUrl")
+        def connection = new URL(patchedLiteRtLmUrl).openConnection()
+        connection.connectTimeout = 30_000
+        connection.readTimeout = 120_000
+        connection.inputStream.withStream { input -> part.withOutputStream { out -> out << input } }
+        def got = sha256Of(part)
+        if (got != patchedLiteRtLmSha256) {
+            part.delete()
+            throw new GradleException("Patched LiteRT-LM $patchedLiteRtLmAsset: sha256 $got, expected $patchedLiteRtLmSha256 ($patchedLiteRtLmUrl)")
+        }
+        if (!part.renameTo(patchedLiteRtLmFile)) throw new GradleException("Could not move ${part} to ${patchedLiteRtLmFile}")
+    }
+}
+
+dependencies {
+    def coreConnectivityVersion = project.findProperty("heycyanCoreConnectivityVersion") ?: "0.1.0-SNAPSHOT"
+    implementation("com.heycyan.core:core-connectivity:${coreConnectivityVersion}")
+    implementation project(":shared")
+    // Pin to the paired Mentra Live firmware release; override with -PmentraSdkVersion.
+    implementation "com.mentraglass:bluetooth-sdk:${project.findProperty('mentraSdkVersion') ?: '3.2.0-dev.227'}"
+    // The SDK's own lc3Lib 3.2.0-dev.227 ships a 4 KB-aligned liblc3.so, which Google Play rejects
+    // (16 KB page sizes). 3.5.0-dev.1493 is 16 KB-aligned, with the same classes and JNI exports.
+    implementation "com.mentraglass:lc3Lib:3.5.0-dev.1493"
+    implementation files("libs/glasses_sdk_20250723_v01.aar")
+    implementation files("libs/moyoung_glasses_sdk_0.0.7_20260624.aar")
+    // Required by the SDK AI dialogue singleton on actual devices, not just media playback.
+    implementation files("libs/jl_audio_decode-bv300.aar")
+    implementation "com.google.protobuf:protobuf-java:4.29.3"
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation("androidx.core:core:1.19.0")
+    implementation("androidx.core:core-ktx:1.19.0")
+
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+    debugImplementation(libs.androidx.ui.tooling)
+    debugImplementation(libs.androidx.ui.test.manifest)
+    // Compose instrumentation uses coroutines-test's ServiceLoader handler. Coroutines
+    // loads handlers from the app classloader, not the separate androidTest APK.
+    debugImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+
+    implementation("com.google.android.material:material:1.12.0")
+    implementation "androidx.browser:browser:1.8.0"
+    // MemoMind Web plugins: origin-scoped message listener, document-start script, binary message ports.
+    implementation "androidx.webkit:webkit:1.14.0"
+    // Mentra miniapps: the background layer runs in QuickJS (Apache-2.0, QuickJS MIT), as in
+    // Mentra's own Android host. 1.0.3 is the last release built with Kotlin 2.3 / coroutines 1.10.
+    implementation "io.github.dokar3:quickjs-kt-android:1.0.3"
+    implementation("com.github.getActivity:XXPermissions:20.0")
+    implementation("org.greenrobot:eventbus:3.2.0")
+    implementation("com.github.ForgetAll:LoadingDialog:v1.1.2")
+    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
+    implementation("com.github.CymChad:BaseRecyclerViewAdapterHelper:3.0.4")
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    // Vendor-matched live engine for EyeVue (official app uses LibVLC direct).
+    // LibVLC 3.7.7 trimmed to the RTSP/MPEG-TS, H.264/H.265/AAC live preview path:
+    // arm64 download 68.5 -> 49.1 MB. 16 KB aligned. Rebuilt from VideoLAN's sources by
+    // third_party/libvlc-trim/build.sh; same Java API as libvlc-all 3.7.7, whose
+    // transitive androidx deps (annotation, collection, core, lifecycle) the app already has.
+    implementation files('libs/libvlc-cyan-3.7.7.aar')
+    implementation "androidx.security:security-crypto:1.1.0-alpha06"
+    implementation 'com.android.billingclient:billing-ktx:8.1.0'
+    implementation "androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.0"
+    // viewModel() for screens that obtain their shared ViewModel while composing.
+    implementation(libs.jetbrains.lifecycle.viewmodel.compose)
+    implementation "androidx.work:work-runtime-ktx:2.9.1"
+    // LiteRT-LM's Flow streaming API requires the newer coroutine ABI.
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
+    implementation "com.google.android.gms:play-services-location:21.3.0"
+    // Official upstream llama.cpp/libmtmd, including image and audio input.
+    implementation project(":llama-runtime")
+
+    // LiteRT-LM local multimodal/chat runtime.
+    def liteRtDecisionPrototype = providers.gradleProperty("liteRtDecisionPrototype").orNull == "true"
+    // -PlocalLiteRtLmAarPath=<aar>: a locally built LiteRT-LM (e.g. the CyanBridge-patched 0.20.0 from
+    // ~/nvme_tmp/litertlm-patched/out/<stamp>/) instead of the Maven artifact; same rules as the scoring AAR.
+    def localLiteRtDecisionAarPath = providers.gradleProperty("localLiteRtDecisionAarPath").orNull ?: localLiteRtLmAarPath
+    // A local scoring AAR must be built from the same LiteRT-LM line (-PliteRtLmVersion).
+    if (localLiteRtDecisionAarPath != null) {
+        if (!liteRtDecisionPrototype && localLiteRtLmAarPath == null) throw new GradleException("Custom scoring AAR requires -PliteRtDecisionPrototype=true")
+        def aar = rootProject.file(localLiteRtDecisionAarPath)
+        if (!aar.isFile()) throw new GradleException("Missing LiteRT decision AAR: ${aar.absolutePath}")
+        if (!aar.name.startsWith("litertlm-$liteRtLmVersion-")) {
+            throw new GradleException("AAR ${aar.name} does not match -PliteRtLmVersion=$liteRtLmVersion")
+        }
+        implementation files(aar)
+        // Local AARs have no Maven transitive dependency metadata (versions from the stock POM).
+        if (liteRtLmVersion in ["0.18.0", "0.19.1", "0.20.0"]) {
+            implementation "com.google.code.gson:gson:2.14.0"
+            implementation "org.jetbrains.kotlin:kotlin-reflect:2.4.0"
+        } else {
+            implementation "com.google.code.gson:gson:2.13.2"
+        }
+    } else if (pinnedPatchedLiteRtLm) {
+        // The pinned CyanBridge-patched release (see downloadPatchedLiteRtLm); same transitive deps as the stock POM.
+        implementation files(patchedLiteRtLmFile).builtBy(downloadPatchedLiteRtLm)
+        implementation "com.google.code.gson:gson:2.14.0"
+        implementation "org.jetbrains.kotlin:kotlin-reflect:2.4.0"
+    } else {
+        implementation("com.google.ai.edge.litertlm:litertlm-android:$liteRtLmVersion")
+    }
+
+    if (localLiteRtNpuAarPath != null) {
+        def npuAar = rootProject.file(localLiteRtNpuAarPath)
+        if (!npuAar.isFile()) throw new GradleException("Missing LiteRT NPU AAR: ${npuAar.absolutePath}")
+        // The dispatch library must match LiteRT-LM's LiteRT: 0.18.0 = LiteRT 2.3.0 / QAIRT 2.50,
+        // 0.19.1 = LiteRT 2.4.0 / QAIRT 2.52. The AAR name carries its LiteRT version:
+        // litert-npu-qualcomm-<litert>-*: Qualcomm only; litert-npu-all-<litert>-*: Qualcomm + MediaTek + Google Tensor
+        // + Samsung dispatch (tools/litert-npu/package_npu_aar.py --extra-dispatch-aar/--samsung-dispatch).
+        def wantLiteRt = liteRtForLiteRtLm[liteRtLmVersion]
+        if (wantLiteRt == null || !(npuAar.name.startsWith("litert-npu-qualcomm-$wantLiteRt-") || npuAar.name.startsWith("litert-npu-all-$wantLiteRt-"))) {
+            throw new GradleException("NPU AAR ${npuAar.name} does not match -PliteRtLmVersion=$liteRtLmVersion " +
+                "(needs litert-npu-qualcomm-/litert-npu-all-<LiteRT> with LiteRT ${liteRtForLiteRtLm.collect { k, v -> "$v for $k" }.join(", ")})")
+        }
+        // The NPU AAR also bundles LiteRT's CompiledModel classes, libLiteRt.so and liblitert_jni.so, byte-identical
+        // to Maven litert/litert-api 2.4.0 below; drop those copies (the dispatch and QNN libraries, manifest and
+        // skels.json stay) so classes and natives come once, from Maven. Needs the AAR's LiteRT to be that version.
+        if (wantLiteRt != walkingAidLiteRt) {
+            throw new GradleException("NPU AAR ${npuAar.name} carries LiteRT $wantLiteRt; the app uses LiteRT $walkingAidLiteRt " +
+                "(use -PliteRtLmVersion=0.19.1 or 0.20.0 with an NPU AAR)")
+        }
+        def emptyClassesJar = tasks.register("npuAarEmptyClassesJar", Jar) {
+            archiveFileName = "classes.jar"
+            destinationDirectory = layout.buildDirectory.dir("intermediates/npu-aar/empty")
+        }
+        def npuAarWithoutLiteRt = tasks.register("npuAarWithoutLiteRt", Zip) {
+            from(zipTree(npuAar)) {
+                exclude "classes.jar", "jni/*/libLiteRt.so", "jni/*/liblitert_jni.so"
+            }
+            from(emptyClassesJar)
+            archiveFileName = npuAar.name
+            destinationDirectory = layout.buildDirectory.dir("intermediates/npu-aar")
+        }
+        implementation files(npuAarWithoutLiteRt)
+    }
+
+    // Walking Aid, PP-OCR and the speaker embedder use LiteRT's Interpreter (CPU); Walking Aid's GPU detector uses
+    // CompiledModel (litert-api) with litert-gpu's GPU accelerator. 2.4.0 is the LiteRT LiteRT-LM 0.20.0 links
+    // (its liblitertlm_jni.so needs this libLiteRt.so). These artifacts package flexible-page-size native
+    // libraries for Android 15+ 16 KB devices.
+    implementation("com.google.ai.edge.litert:litert:$walkingAidLiteRt")
+    implementation("com.google.ai.edge.litert:litert-gpu:$walkingAidLiteRt")
+
+    // Chapter 2 storage
+    def room_version = "2.7.0"
+    implementation "androidx.room:room-runtime:$room_version"
+    implementation "androidx.room:room-ktx:$room_version"
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.12.2'
+    testImplementation 'androidx.test:core:1.7.0'
+    testImplementation "androidx.room:room-testing:$room_version"
+
+    implementation("com.meta.wearable:mwdat-core:${metaDatVersion}")
+    implementation("com.meta.wearable:mwdat-camera:${metaDatVersion}")
+    implementation("com.meta.wearable:mwdat-display:${metaDatVersion}")
+    implementation("com.meta.wearable:mwdat-mockdevice:${metaDatVersion}")
+
+    androidTestImplementation 'androidx.test:core-ktx:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test:rules:1.7.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    androidTestImplementation(libs.androidx.ui.test.junit4)
+}
+
+// A deadlocked JVM test must fail its task instead of hanging the build indefinitely.
+tasks.withType(Test).configureEach {
+    timeout = Duration.ofMinutes(30)
+}
+
+// Release builds ship the NPU runtimes (Qualcomm, MediaTek, Google Tensor, Samsung) with the Hexagon skels downloaded
+// per phone, so a release must use a download-mode NPU AAR (it carries assets/npu_runtime/skels.json). Qualcomm
+// binaries are not committed: build it with tools/litert-npu/package_npu_aar.py --skel-delivery download and pass
+// -PlocalLiteRtNpuAarPath=<aar>. -PreleaseWithoutNpu=true builds a release without NPU runtimes on purpose.
+gradle.taskGraph.whenReady { graph ->
+    def releaseTasks = graph.allTasks.findAll { it.project == project && it.name ==~ /(bundle|assemble)Release/ }
+    if (releaseTasks.isEmpty() || providers.gradleProperty("releaseWithoutNpu").orNull == "true") return
+    def npuAarPath = providers.gradleProperty("localLiteRtNpuAarPath").orNull
+    if (npuAarPath == null) {
+        throw new GradleException("Release builds need the NPU runtime: -PlocalLiteRtNpuAarPath=<download-mode litert-npu-all AAR> " +
+            "(or -PreleaseWithoutNpu=true)")
+    }
+    def zip = new java.util.zip.ZipFile(rootProject.file(npuAarPath))
+    try {
+        if (zip.getEntry("assets/npu_runtime/skels.json") == null) {
+            throw new GradleException("Release NPU AAR must be download-mode (--skel-delivery download): " +
+                "${npuAarPath} bundles the Hexagon skels (~80 MB)")
+        }
+        // Every vendor runtime ships in releases, Samsung's self-built Exynos dispatch included (package_npu_aar.py
+        // --extra-dispatch-aar for MediaTek/Google Tensor, --samsung-dispatch for Samsung).
+        def missing = ["Qualcomm", "MediaTek", "GoogleTensor", "Samsung"].findAll {
+            zip.getEntry("jni/arm64-v8a/libLiteRtDispatch_${it}.so") == null
+        }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Release NPU AAR ${npuAarPath} lacks dispatch libraries for: ${missing.join(', ')}")
+        }
+    } finally {
+        zip.close()
+    }
+}

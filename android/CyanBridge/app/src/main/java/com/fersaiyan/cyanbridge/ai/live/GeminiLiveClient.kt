@@ -1093,6 +1093,7 @@ class GeminiLiveClient(
                 if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(appContext) in setOf(
                         com.fersaiyan.cyanbridge.shared.devices.DeviceClass.HEY_CYAN,
                         com.fersaiyan.cyanbridge.shared.devices.DeviceClass.TUNEBUDS,
+                        com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620,
                     )
                 ) {
                     // HeyCyan/TuneBuds mics have no echo cancellation either: same strict gate as the headset route.
@@ -1101,8 +1102,13 @@ class GeminiLiveClient(
                 }
                 Log.i(TAG, "Live glasses-mic input echoGate tail=${audio.echoGate.tailMs} ms")
                 audio.startGlassesMicInput(::offerGlassesMicPcm) {
-                // No 0x46 frame within a second: the headset (SCO) route, as before.
-                if (audio.captureEnabled.get() && session.active.get()) startPhoneCapture()
+                    if (audio.captureEnabled.get() && session.active.get()) {
+                        if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(appContext) ==
+                            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {
+                            setState(GeminiLiveState.ERROR, "BV300 안경 마이크 연결 실패")
+                            stop()
+                        } else startPhoneCapture()
+                    }
                 }
             }
             GeminiLiveInput.PHONE_HEADSET -> startPhoneCapture().also { Log.d(TAG, "Live input: $input") }

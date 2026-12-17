@@ -193,19 +193,18 @@ class GptRealtimeService : Service() {
         if (!audio.hasRecordPermission()) { finishSession("마이크 권한 필요"); return }
         audio.requestAudioFocus()
         if (!audio.microphoneAvailable) { audio.captureEnabled.set(false); return }
+        if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(applicationContext) ==
+            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {
+            routeTimeout?.cancel()
+            manager.notify(ID, notification("GPT 연결됨 · BV300 AI 버튼으로 말하기"))
+            audio.startGlassesMicInput(onPcm = { pcm ->
+                if (ready && !finishing && audio.captureEnabled.get()) sendInputPcm(pcm)
+            }, onUnavailable = { scope.launch { finishSession("BV300 안경 마이크 연결 실패") } })
+            return
+        }
         audio.startPhoneInput(keepRunning = { ready && !finishing }, onPcm = { pcm ->
             // Never silently send the phone's built-in mic when glasses HFP is absent.
-            if (ready && hasGlassesAudio()) {
-                val data = resampler.convert(audio.echoGate.filter(pcm))
-                if (data.isNotEmpty()) {
-                    val ws = socket
-                    if (ws != null && ws.queueSize() < 2_000_000L) {
-                        if (!ws.send(GptRealtimeProtocol.appendAudio(Base64.encodeToString(data, Base64.NO_WRAP)).toString())) {
-                            scope.launch { finishSession("GPT 음성 전송 실패") }
-                        }
-                    } else if (ws != null) scope.launch { finishSession("GPT 네트워크 지연") }
-                }
-            }
+            if (ready && hasGlassesAudio()) sendInputPcm(pcm)
         })
         routeTimeout?.cancel()
         routeTimeout = scope.launch {
@@ -223,10 +222,23 @@ class GptRealtimeService : Service() {
         }
     }
 
+    private fun sendInputPcm(pcm: ByteArray) {
+        val data = resampler.convert(audio.echoGate.filter(pcm))
+        if (data.isNotEmpty()) {
+            val ws = socket
+            if (ws != null && ws.queueSize() < 2_000_000L) {
+                if (!ws.send(GptRealtimeProtocol.appendAudio(Base64.encodeToString(data, Base64.NO_WRAP)).toString())) {
+                    scope.launch { finishSession("GPT 음성 전송 실패") }
+                }
+            } else if (ws != null) scope.launch { finishSession("GPT 네트워크 지연") }
+        }
+    }
+
     private fun pauseInput() {
         audio.captureEnabled.set(false)
         routeTimeout?.cancel()
         audio.stopPhoneInput()
+        audio.stopGlassesMicInput()
     }
 
     private fun enqueuePhoto(path: String, prompt: String) {

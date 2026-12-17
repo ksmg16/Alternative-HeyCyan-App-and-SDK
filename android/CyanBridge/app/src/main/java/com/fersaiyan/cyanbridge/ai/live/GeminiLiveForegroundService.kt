@@ -277,11 +277,20 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             }
         }
 
+        val micStatus = if (!isListening) "Microphone: off" else if (
+            com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this) ==
+                com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620
+        ) {
+            if (com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.hasDialogueAudio() == true)
+                "BV300 안경 음성 수신 확인"
+            else "BV300 AI 버튼 음성 수신 대기"
+        } else "Microphone: on"
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Gemini Live • CyanBridge")
             .setContentText(contentText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText + if (isListening) "\nMicrophone: on  $visionStatus" else "\nMicrophone: off"))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText + "\n" + micStatus))
             .setContentIntent(openIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -322,6 +331,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         unregisterHardwareButton()
         visionController?.stop()
         client?.stop()
+        com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.clearDialogueAudio()
         startedAtMs = 0L
         isListening = false
         if (wakeLock.isHeld) wakeLock.release()

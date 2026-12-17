@@ -81,6 +81,10 @@ class GeminiLiveVisionController(
     fun start() {
         if (active) return
         active = true
+        if (deviceClass == DeviceClass.MOYOUNG_W620) {
+            onStatus("BV300: 버튼 사진 수신 대기 · 연속 영상 미지원")
+            return
+        }
         val streamMode = liveVideoMode()
         if (streamMode != null) {
             startGlassesStream(streamMode)

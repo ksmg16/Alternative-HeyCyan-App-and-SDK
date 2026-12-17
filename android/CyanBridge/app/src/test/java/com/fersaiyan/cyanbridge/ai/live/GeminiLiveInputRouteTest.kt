@@ -20,6 +20,14 @@ class GeminiLiveInputRouteTest {
     }
 
     @Test
+    fun `MoYoung always uses native decoded audio without SCO fallback`() {
+        for (mode in listOf(0, 2, 3)) {
+            assertEquals(GeminiLiveInput.GLASSES_BLE_MIC, GeminiLiveInputRoute.select(DeviceClass.MOYOUNG_W620, mode, vendorPcm = false))
+            assertEquals(GeminiLiveInput.GLASSES_BLE_MIC, GeminiLiveInputRoute.select(DeviceClass.MOYOUNG_W620, mode, vendorPcm = true, override = "sco"))
+        }
+    }
+
+    @Test
     fun `EyeVue defaults to live video only until the user chooses`() {
         assertEquals(3, GeminiLiveVisionPreferences.resolve(null, DeviceClass.EYEVUE))
         assertEquals(2, GeminiLiveVisionPreferences.resolve(null, DeviceClass.HEY_CYAN))

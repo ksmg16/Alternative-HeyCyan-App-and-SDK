@@ -27,6 +27,7 @@ object GeminiLiveInputRoute {
         val bleCapable = deviceClass == DeviceClass.EYEVUE || deviceClass == DeviceClass.HEY_CYAN ||
             deviceClass == DeviceClass.TUNEBUDS
         return when {
+            deviceClass == DeviceClass.MOYOUNG_W620 -> GeminiLiveInput.GLASSES_BLE_MIC
             vendorPcm -> GeminiLiveInput.VENDOR_PCM
             bleCapable && override == "sco" -> GeminiLiveInput.PHONE_HEADSET
             bleCapable && override == "ble" -> GeminiLiveInput.GLASSES_BLE_MIC

@@ -1,6 +1,11 @@
 package com.fersaiyan.cyanbridge.devices.moyoung
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import com.fersaiyan.cyanbridge.audio.VendorPcmMicrophone
 import android.util.Log
 import android.os.Handler
 import android.os.Looper
@@ -71,6 +76,8 @@ class MoyoungW620Manager private constructor(context: Context) {
         @Volatile
         private var instance: MoyoungW620Manager? = null
 
+        fun instanceOrNull(): MoyoungW620Manager? = instance
+
         fun getInstance(context: Context): MoyoungW620Manager =
             instance ?: synchronized(this) {
                 instance ?: MoyoungW620Manager(context.applicationContext).also { instance = it }
@@ -86,13 +93,34 @@ class MoyoungW620Manager private constructor(context: Context) {
     private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val koreanImagePrompt = "안경으로 촬영한 사진의 글자와 사물을 분석하고 자연스러운 한국어로 핵심을 설명해 주세요. 외국어는 한국어로 번역하고 불확실하면 알려주세요."
-    @Volatile private var receivedDialogueAudio = false
+    private val dialoguePcm = MoyoungDialoguePcm { SystemClock.elapsedRealtime() }
+    private val dialogueGeneration = java.util.concurrent.atomic.AtomicLong()
+    fun hasDialogueAudio(): Boolean = dialoguePcm.hasAudio()
+    fun clearDialogueAudio() = dialoguePcm.reset()
+    private fun hasMicPermission() = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    fun dialogueMicrophone(): VendorPcmMicrophone = object : VendorPcmMicrophone {
+        override val sampleRateHz = 16000
+        private val token = Any()
+        private var closed = false
+        override suspend fun open(owner: String, onPcm: (ByteArray) -> Unit) {
+            synchronized(this) {
+                check(!closed && isConnected() && hasMicPermission() &&
+                    DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) { "BV300 microphone unavailable" }
+                dialoguePcm.attach(token, onPcm)
+            }
+        }
+        override fun close(owner: String) = synchronized(this) {
+            closed = true
+            dialoguePcm.detach(token)
+        }
+    }
     private val wifiStateEvents = MutableSharedFlow<WifiStateEvent>(extraBufferCapacity = 8)
     private val wifiConnectionEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 8)
     private val _state = MutableStateFlow(MoyoungW620State())
 
-    private var device: CRPBleDevice? = null
-    private var connection: CRPBleConnection? = null
+    @Volatile private var device: CRPBleDevice? = null
+    @Volatile private var connection: CRPBleConnection? = null
 
     val state: StateFlow<MoyoungW620State> = _state.asStateFlow()
 
@@ -109,6 +137,7 @@ class MoyoungW620Manager private constructor(context: Context) {
         }
         if (isConnected() && _state.value.deviceAddress.equals(normalizedAddress, ignoreCase = true)) return
 
+        dialoguePcm.reset()
         runCatching { device?.disconnect() }
         _state.value = MoyoungW620State(
             connectionLabel = "Connecting to MoYoung / W620",
@@ -136,6 +165,7 @@ class MoyoungW620Manager private constructor(context: Context) {
     }
 
     fun disconnect() {
+        dialoguePcm.reset()
         runCatching { connection?.disableWifi() }
         runCatching { device?.disconnect() }
         device = null
@@ -226,6 +256,7 @@ class MoyoungW620Manager private constructor(context: Context) {
     private fun installListeners(activeConnection: CRPBleConnection) {
         installExperimentalLiveListener(activeConnection)
         activeConnection.setConnectionStateListener { newState ->
+            if (connection !== activeConnection) return@setConnectionStateListener
             when (newState) {
                 CRPBleConnectionStateListener.STATE_CONNECTED -> onConnected(activeConnection)
                 CRPBleConnectionStateListener.STATE_CONNECTING -> {
@@ -235,6 +266,7 @@ class MoyoungW620Manager private constructor(context: Context) {
                     )
                 }
                 else -> {
+                    dialoguePcm.reset()
                     _state.value = _state.value.copy(
                         connectionLabel = "MoYoung / W620 disconnected",
                         protocolState = "DISCONNECTED",
@@ -276,23 +308,24 @@ class MoyoungW620Manager private constructor(context: Context) {
         })
     }
 
-    /** Experimental MoYoung AI callback bridge; native audio format is not yet validated. */
+    /** SDK dialogue callbacks: the Jieli decoder delivers 16 kHz mono PCM, not compressed Opus. */
     private fun installExperimentalLiveListener(activeConnection: CRPBleConnection) {
         activeConnection.setAiDialogueListener(object : CRPAiDialogueListener {
             override fun onDialogueStart() {
-                receivedDialogueAudio = false
+                if (!isSelectedConnection(activeConnection)) return
+                val generation = dialogueGeneration.incrementAndGet()
+                dialoguePcm.begin(hasMicPermission())
                 mainHandler.post {
-                    if (isSelectedConnection(activeConnection) && !GeminiLiveForegroundService.sessionRunning && !GptRealtimeService.running) {
+                    if (generation == dialogueGeneration.get() && isSelectedConnection(activeConnection) && !GeminiLiveForegroundService.sessionRunning && !GptRealtimeService.running) {
                         requestKoreanLive()
                     }
                 }
             }
 
             override fun onDialogueAudioChange(data: ByteArray?) {
-                if (!receivedDialogueAudio && data != null && data.isNotEmpty()) {
-                    receivedDialogueAudio = true
-                    Log.i(TAG, "MoYoung native audio arrived; Live uses Bluetooth headset audio")
-                }
+                if (!isSelectedConnection(activeConnection) || data == null) return
+                if (!hasMicPermission()) { dialoguePcm.reset(); return }
+                dialoguePcm.offer(data)
             }
 
             override fun onDialogueImageChange(image: File?) {
@@ -319,7 +352,16 @@ class MoyoungW620Manager private constructor(context: Context) {
             }
 
             override fun onDialogueStop(stopped: Boolean) {
-                Log.d(TAG, "MoYoung dialogue stop received")
+                if (!isSelectedConnection(activeConnection)) return
+                dialoguePcm.finish(cancelled = stopped)
+                Log.d(TAG, "MoYoung dialogue ended; cancelled=$stopped")
+                val endedGeneration = if (stopped) dialogueGeneration.incrementAndGet() else dialogueGeneration.get()
+                if (stopped) mainHandler.post {
+                    if (endedGeneration == dialogueGeneration.get() && isSelectedConnection(activeConnection)) {
+                        if (GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(appContext)
+                        if (GptRealtimeService.running) GptRealtimeService.stop(appContext)
+                    }
+                }
             }
         })
     }
