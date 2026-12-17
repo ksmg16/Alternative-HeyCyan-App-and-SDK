@@ -126,7 +126,12 @@ class MoyoungW620Manager private constructor(context: Context) {
             installListeners(nextConnection)
             if (nextDevice.isConnected) onConnected(nextConnection)
         } catch (error: Throwable) {
-            updateError("MoYoung connection failed: ${error.message}")
+            Log.e(TAG, "MoYoung connection initialization failed", error)
+            runCatching { device?.disconnect() }
+            connection = null
+            device = null
+            val cause = generateSequence(error) { it.cause?.takeUnless { next -> next === it } }.take(8).last()
+            updateError("MoYoung connection failed: ${cause.javaClass.simpleName}: ${cause.message ?: error.message.orEmpty()}")
         }
     }
 

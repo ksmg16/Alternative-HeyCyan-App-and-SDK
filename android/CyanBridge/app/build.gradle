@@ -146,8 +146,8 @@ android {
         // Meta DAT declares minSdk 29.
         minSdk = 29
         targetSdk = 36
-        versionCode = 43
-        versionName = "2.6.1"
+        versionCode = 44
+        versionName = "2.6.2"
         if (testAbi != null && !testAbi.trim().isEmpty()) {
             ndk.abiFilters.add(testAbi.trim())
         }
@@ -391,6 +391,8 @@ dependencies {
     implementation "com.mentraglass:lc3Lib:3.5.0-dev.1493"
     implementation files("libs/glasses_sdk_20250723_v01.aar")
     implementation files("libs/moyoung_glasses_sdk_0.0.7_20260624.aar")
+    // Required by the SDK AI dialogue singleton on actual devices, not just media playback.
+    implementation files("libs/jl_audio_decode-bv300.aar")
     implementation "com.google.protobuf:protobuf-java:4.29.3"
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)

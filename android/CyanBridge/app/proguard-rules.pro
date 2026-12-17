@@ -54,6 +54,7 @@
 -keep class com.glasses.** { *; }
 -keep class com.glasssutdio.** { *; }
 -keep class com.moyoung.** { *; }
+-keep class com.jieli.jl_audio_decode.** { *; }
 -keep class org.a.** { *; }
 -keep class org.jvcompress.** { *; }
 -keep class com.myvu.** { *; }
@@ -85,7 +86,7 @@
 # Optional dependencies that vendor SDKs reference but CyanBridge never shipped (the unminified
 # builds lacked them too, so runtime behaviour is unchanged).
 #   Mentra SDK: Expo modules, sherpa-onnx STT/TTS, Vuzix Ultralite, VAD, NanoHTTPD, Picasso, AVIF.
-#   MoYoung SDK: JieLi audio decode + OTA, mltcode pay certification.
+#   MoYoung SDK: optional JieLi OTA and mltcode pay certification (audio decode is required).
 -dontwarn expo.modules.**
 -dontwarn com.k2fsa.sherpa.**
 -dontwarn com.vuzix.ultralite.**
