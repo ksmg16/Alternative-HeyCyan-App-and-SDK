@@ -116,6 +116,54 @@ jobs:
           PY
           keytool -exportcert -keystore "$RUNNER_TEMP/bv300-release.jks" -alias "$BV300_KEY_ALIAS" -storepass:env BV300_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1 > "$RUNNER_TEMP/bv300-expected-cert.sha256"
           echo "BV300_RELEASE_SIGNED=true" >> "$GITHUB_ENV"
+      - name: Cache Robolectric Android 14 test runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/14-robolectric-10818077-i6
+          key: bv300-robolectric-android14-i6-v1
+      - name: Prefetch and verify Robolectric Android runtime
+        run: |
+          set -euo pipefail
+          version=14-robolectric-10818077-i6
+          rel="org/robolectric/android-all-instrumented/$version"
+          dir="$HOME/.m2/repository/$rel"
+          mkdir -p "$dir"
+          # Robolectric downloads this large dependency directly, outside Gradle.
+          # A 429 on repo1 caused all 21 tests to fail before running any assertions.
+          # Populate the local Maven cache from HTTPS Central endpoints and verify
+          # each file against its published SHA-512 before tests can use it.
+          valid_file() {
+            local file="$1" digest
+            [ -s "$file" ] && [ -s "$file.sha512" ] || return 1
+            digest="$(awk 'NR==1 {print tolower($1)}' "$file.sha512")"
+            [[ "$digest" =~ ^[0-9a-f]{128}$ ]] || return 1
+            [ "$(sha512sum "$file" | cut -d ' ' -f 1)" = "$digest" ]
+          }
+          for ext in jar pom; do
+            name="android-all-instrumented-$version.$ext"
+            if valid_file "$dir/$name"; then
+              echo "Verified cached $ext"
+              continue
+            fi
+            ok=false
+            for base in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2 https://repo1.maven.org/maven2; do
+              rm -f "$dir/$name.part" "$dir/$name.part.sha512"
+              if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 "$base/$rel/$name.sha512" -o "$dir/$name.part.sha512" &&
+                 curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 "$base/$rel/$name" -o "$dir/$name.part" &&
+                 valid_file "$dir/$name.part"; then
+                mv "$dir/$name.part" "$dir/$name"
+                mv "$dir/$name.part.sha512" "$dir/$name.sha512"
+                echo "Verified $ext from $base"
+                ok=true
+                break
+              fi
+            done
+            if [ "$ok" != true ]; then
+              echo "::error::Unable to download and verify Robolectric $ext from Maven Central."
+              exit 1
+            fi
+          done
+          jar tf "$dir/android-all-instrumented-$version.jar" > /dev/null
       - name: Build arm64 release and run AI and MoYoung unit tests
         working-directory: android/CyanBridge
         run: |
