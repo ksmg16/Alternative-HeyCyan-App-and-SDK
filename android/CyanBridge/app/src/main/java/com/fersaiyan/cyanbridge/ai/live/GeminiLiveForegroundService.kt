@@ -48,6 +48,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     private var client: GeminiLiveClient? = null
     private var visionController: GeminiLiveVisionController? = null
     private var idleStopJob: Job? = null // Existing absolute maximum duration
+    private var bv300ReplyTimeout: Job? = null
+    private var bv300ReplyTicket: Long? = null
     private var responseIdleJob: Job? = null // POST_RESPONSE_IDLE_MS after Gemini completes its response
     private var stopping = false
     private var sessionStarted = false
@@ -110,6 +112,11 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                val requestPhoto = intent.getBooleanExtra(EXTRA_REQUEST_BV300_PHOTO, false)
+                if (requestPhoto && sessionStarted && !stopping && isBv300()) {
+                    com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.requestAiPhoto()
+                    return START_NOT_STICKY
+                }
                 val turn = LiveQuestionTurn(
                     imagePath = intent.getStringExtra(EXTRA_INITIAL_IMAGE_PATH)?.takeIf { it.isNotBlank() },
                     prompt = intent.getStringExtra(EXTRA_INITIAL_PROMPT)?.takeIf { it.isNotBlank() },
@@ -170,6 +177,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 currentDetail = if (intent.getBooleanExtra(EXTRA_USE_RELAY, false)) "Connecting to CyanBridge Live relay" else "Connecting to Gemini Live"
                 updateNotification()
                 client?.start(language, imagePrompt)
+                if (requestPhoto && isBv300()) com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.requestAiPhoto()
                 Log.i(TAG, "Live service started language=$language initialImage=${turn.hasImage} useRelay=${intent.getBooleanExtra(EXTRA_USE_RELAY, false)}")
                 return START_NOT_STICKY
             }
@@ -330,6 +338,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         sessionRunning = false
         idleStopJob?.cancel()
         cancelResponseIdleTimeout("session stopped")
+        bv300ReplyTimeout?.cancel()
+        finishBv300Reply(interrupted = true)
         pendingEndTimeout?.cancel()
         pendingEndAction = null
         tickerJob?.cancel()
@@ -442,6 +452,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             }
             if (state == GeminiLiveState.ERROR) {
                 Log.w(TAG, "Live reached error state: $detail; releasing microphone immediately")
+                if (isBv300()) {
+                    Bv300LiveDiagnostics.sessionError()
+                    android.widget.Toast.makeText(this@GeminiLiveForegroundService, "Gemini 연결/세션 오류 · BV300 AI 설정의 진단을 확인하세요", android.widget.Toast.LENGTH_LONG).show()
+                }
                 // Do not retain an AudioRecord for ten more seconds while presenting an error.
                 stopLive()
                 return@launch
@@ -451,6 +465,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onInterrupted() {
+        serviceScope.launch(Dispatchers.Main) { finishBv300Reply(interrupted = true) }
         currentDetail = "Gemini was interrupted. Listening for you."
         updateNotification()
     }
@@ -470,11 +485,47 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onModelOutputStarted() {
-        serviceScope.launch(Dispatchers.Main) { cancelResponseIdleTimeout("Gemini responding") }
+        serviceScope.launch(Dispatchers.Main) {
+            cancelResponseIdleTimeout("Gemini responding")
+            if (isBv300()) {
+                bv300ReplyTimeout?.cancel()
+                Bv300LiveDiagnostics.response("Gemini 서버 음성 응답 수신")
+                bv300ReplyTicket = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.modelReplyStarted()
+            }
+        }
+    }
+
+    override fun onBv300AudioStreamEnd() {
+        serviceScope.launch(Dispatchers.Main) { armBv300ReplyTimeout("안경 음성 전송 종료") }
+    }
+
+    private fun armBv300ReplyTimeout(stage: String) {
+        if (!isBv300() || stopping) return
+        bv300ReplyTimeout?.cancel()
+        Bv300LiveDiagnostics.response("$stage · Gemini 응답 대기")
+        bv300ReplyTimeout = serviceScope.launch {
+            delay(20_000L)
+            Bv300LiveDiagnostics.response("20초 동안 Gemini 음성 응답 없음")
+            currentDetail = "Gemini 응답 없음 · BV300 진단 확인"
+            updateNotification()
+        }
+    }
+
+    private fun finishBv300Reply(interrupted: Boolean) {
+        val ticket = bv300ReplyTicket ?: return
+        bv300ReplyTicket = null
+        val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull() ?: return
+        if (interrupted) manager.modelReplyFinished(ticket, true)
+        else serviceScope.launch {
+            client?.awaitReplyAudioDrained(15_000L)
+            manager.modelReplyFinished(ticket)
+        }
     }
 
     override fun onModelTurnComplete() {
         serviceScope.launch(Dispatchers.Main) {
+            bv300ReplyTimeout?.cancel()
+            finishBv300Reply(interrupted = false)
             if (!runPendingEndAction("goodbye spoken")) scheduleResponseIdleTimeout()
         }
     }
@@ -548,6 +599,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     override fun onTranscription(input: Boolean, text: String) {
         if (input && text.isNotBlank()) serviceScope.launch(Dispatchers.Main) {
             cancelResponseIdleTimeout("user transcription")
+            if (isBv300()) Bv300LiveDiagnostics.mic("Gemini 서버 음성 인식 결과 수신")
         }
         if (text.isNotBlank()) {
             Log.d(TAG, "${if (input) "User" else "Gemini"} transcription chars=${text.length}")
@@ -570,8 +622,15 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                     // The frame first, the prompt once it has landed (see GeminiLiveClient.sendImageQuestion).
                     if (client?.sendImageQuestion(image, turn.prompt) == true) {
                         visionController?.onVisualContextSent()
-                        if (isBv300()) reportBv300Photo("BV300 안경 사진 전송 요청 완료")
-                    } else if (isBv300()) reportBv300Photo("BV300 안경 사진 전송 실패 · 사진 없이 질문하지 않음")
+                        if (isBv300()) {
+                            Bv300LiveDiagnostics.photo("JPEG 및 질문 웹소켓 전송 요청 완료")
+                            reportBv300Photo("BV300 안경 사진 전송 요청 완료")
+                            serviceScope.launch(Dispatchers.Main) { armBv300ReplyTimeout("안경 사진 전송 요청 완료") }
+                        }
+                    } else if (isBv300()) {
+                        Bv300LiveDiagnostics.photo("사진 또는 질문 전송 실패")
+                        reportBv300Photo("BV300 안경 사진 전송 실패 · 사진 없이 질문하지 않음")
+                    }
                 } else {
                     if (turn.imagePath != null) Log.w(TAG, "Live question image could not be read")
                     if (turn.imagePath != null && isBv300()) {
@@ -636,6 +695,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         private const val EXTRA_IMAGE_PROMPT = "image_prompt"
         private const val EXTRA_INITIAL_IMAGE_PATH = "initial_image_path"
         private const val EXTRA_INITIAL_PROMPT = "initial_prompt"
+        private const val EXTRA_REQUEST_BV300_PHOTO = "request_bv300_photo"
         private const val EXTRA_USE_RELAY = "use_relay"
 
         /** True from an accepted session start until that session stops (one service per process). */
@@ -658,12 +718,14 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             initialImagePath: String? = null,
             initialPrompt: String? = null,
             useRelay: Boolean = false,
+            requestBv300Photo: Boolean = false,
         ) {
             val intent = Intent(context, GeminiLiveForegroundService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_LANGUAGE, language)
                 .putExtra(EXTRA_IMAGE_PROMPT, imagePrompt)
                 .putExtra(EXTRA_USE_RELAY, useRelay)
+                .putExtra(EXTRA_REQUEST_BV300_PHOTO, requestBv300Photo)
             if (!initialImagePath.isNullOrBlank()) intent.putExtra(EXTRA_INITIAL_IMAGE_PATH, initialImagePath)
             if (!initialPrompt.isNullOrBlank()) intent.putExtra(EXTRA_INITIAL_PROMPT, initialPrompt)
             runCatching { ContextCompat.startForegroundService(context, intent) }

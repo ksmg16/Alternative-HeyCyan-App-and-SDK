@@ -45,11 +45,12 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
                 granted(Manifest.permission.POST_NOTIFICATIONS),
         )
         route.message?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+        val requestPhoto = intent.getBooleanExtra(EXTRA_REQUEST_BV300_PHOTO, false)
         val initialImage = intent.getStringExtra(EXTRA_INITIAL_IMAGE)
         val initialPrompt = intent.getStringExtra(EXTRA_INITIAL_PROMPT)
         if (intent.getBooleanExtra(EXTRA_USE_GPT, false)) {
             if (route == GeminiLiveRoute.BACKGROUND_SERVICE) {
-                runCatching { GptRealtimeService.start(this, initialImage, initialPrompt) }
+                runCatching { GptRealtimeService.start(this, initialImage, initialPrompt, requestBv300Photo = requestPhoto) }
                     .onFailure { Toast.makeText(this, "GPT 세션을 시작하지 못했습니다.", Toast.LENGTH_LONG).show() }
             } else {
                 Toast.makeText(this, "GPT 백그라운드 대화에는 마이크와 알림 권한이 필요합니다.", Toast.LENGTH_LONG).show()
@@ -66,8 +67,11 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
                 initialImagePath = initialImage,
                 initialPrompt = initialPrompt,
                 useRelay = intent.getBooleanExtra(EXTRA_USE_RELAY, false),
+                requestBv300Photo = requestPhoto,
             )
-            GeminiLiveRoute.VISIBLE_PREVIEW -> startActivity(AppRoute.GEMINI_LIVE.intent(this).apply {
+            GeminiLiveRoute.VISIBLE_PREVIEW -> if (requestPhoto) {
+                Toast.makeText(this, "BV300 사진 질문에는 마이크와 알림 권한이 필요합니다.", Toast.LENGTH_LONG).show()
+            } else startActivity(AppRoute.GEMINI_LIVE.intent(this).apply {
                 putExtra(GeminiLiveDestination.EXTRA_AUTO_START, true)
                 initialImage?.let { putExtra(GeminiLiveDestination.EXTRA_INITIAL_IMAGE_PATH, it) }
                 initialPrompt?.let { putExtra(GeminiLiveDestination.EXTRA_INITIAL_PROMPT, it) }
@@ -85,6 +89,7 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
         private const val EXTRA_INITIAL_IMAGE = "live_initial_image"
         private const val EXTRA_INITIAL_PROMPT = "live_initial_prompt"
         private const val EXTRA_USE_RELAY = "live_use_relay"
+        private const val EXTRA_REQUEST_BV300_PHOTO = "bv300_request_photo"
         private const val EXTRA_USE_GPT = "live_use_gpt"
 
         /** [context] is the calling screen, or the application when a glasses question started without one. */
@@ -96,6 +101,7 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
             initialPrompt: String? = null,
             useRelay: Boolean = false,
             useGpt: Boolean = false,
+            requestBv300Photo: Boolean = false,
         ) {
             context.startActivity(Intent(context, GeminiLivePermissionGateActivity::class.java).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -105,6 +111,7 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
                 initialPrompt?.let { putExtra(EXTRA_INITIAL_PROMPT, it) }
                 putExtra(EXTRA_USE_RELAY, useRelay)
                 putExtra(EXTRA_USE_GPT, useGpt)
+                putExtra(EXTRA_REQUEST_BV300_PHOTO, requestBv300Photo)
             })
         }
     }

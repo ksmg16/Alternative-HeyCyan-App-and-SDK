@@ -62,6 +62,16 @@ object Bv300AiSettings {
             text = "GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
         })
         panel.addView(Button(activity).apply {
+            text = "BV300 연결·응답 진단"
+            setOnClickListener {
+                val link = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.state?.value
+                val ble = link?.connectionLabel ?: "BLE 연결 전"
+                AlertDialog.Builder(activity).setTitle("BV300 실제 연결 상태")
+                    .setMessage("선택: ${engineName(activity)}\nBLE: $ble\n\n${Bv300LiveDiagnostics.summary()}\n\n안경 통화/미디어 연결은 Android 블루투스 설정에서 별도로 확인하세요.")
+                    .setPositiveButton("확인", null).show()
+            }
+        })
+        panel.addView(Button(activity).apply {
             text = "저장된 GPT 연결 테스트"
             setOnClickListener {
                 if (apiKey(activity).isBlank()) {

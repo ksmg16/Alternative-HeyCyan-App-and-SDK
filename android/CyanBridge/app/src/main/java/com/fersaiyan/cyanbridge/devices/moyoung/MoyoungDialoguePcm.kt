@@ -16,9 +16,12 @@ internal class MoyoungDialoguePcm(private val clockMs: () -> Long) {
     private var heard = false
     private var owner: Any? = null
     private var sink: ((ByteArray) -> Unit)? = null
+    private var endSink: (() -> Unit)? = null
+    private var pendingEnd = false
 
     @Synchronized fun begin(allowed: Boolean) {
         clearPending()
+        pendingEnd = false
         heard = false
         active = allowed
         startedAt = clockMs()
@@ -36,31 +39,42 @@ internal class MoyoungDialoguePcm(private val clockMs: () -> Long) {
         if (!active) return
         // The device stops its stream between turns. Supply 800 ms of silence for server VAD.
         if (heard) repeat(20) { if (active) emit(ByteArray(1280)) }
+        // An SDK AudioStop ends the actual stream; notify the consumer after its last PCM.
+        if (active && heard) {
+            val end = endSink
+            if (sink != null && end != null) end() else if (sink == null) pendingEnd = true
+        }
         active = false
     }
 
-    @Synchronized fun attach(newOwner: Any, onPcm: (ByteArray) -> Unit) {
+    @Synchronized fun attach(newOwner: Any, onPcm: (ByteArray) -> Unit) = attachWithEnd(newOwner, onPcm, {})
+
+    @Synchronized fun attachWithEnd(newOwner: Any, onPcm: (ByteArray) -> Unit, onEnd: () -> Unit) {
         check(owner == null || owner === newOwner) { "BV300 microphone already in use" }
         owner = newOwner
         sink = onPcm
+        endSink = onEnd
         if (expired()) reset()
         while (pending.isNotEmpty()) {
             val frame = pending.removeFirst()
             pendingBytes -= frame.size
             onPcm(frame)
         }
+        if (pendingEnd) { pendingEnd = false; onEnd() }
     }
 
     @Synchronized fun detach(oldOwner: Any) {
         if (owner !== oldOwner) return
         owner = null
         sink = null
+        endSink = null
         reset()
     }
 
     @Synchronized fun reset() {
         active = false
         heard = false
+        pendingEnd = false
         clearPending()
     }
 

@@ -175,9 +175,12 @@ internal class GeminiLiveAudioIo(
      * free for per-turn AI photos. The reply plays as media (A2DP). When no 0x46 frame arrives
      * within a second, [onUnavailable] runs so the caller can fall back to the headset route.
      */
-    fun startGlassesMicInput(onPcm: (ByteArray) -> Unit, onUnavailable: () -> Unit) {
+    fun startGlassesMicInput(onPcm: (ByteArray) -> Unit, onUnavailable: () -> Unit) =
+        startGlassesMicInput(onPcm, {}, onUnavailable)
+
+    fun startGlassesMicInput(onPcm: (ByteArray) -> Unit, onTurnEnd: () -> Unit, onUnavailable: () -> Unit) {
         val microphone: VendorPcmMicrophone = when (DeviceProfileStore.selectedClass(appContext)) {
-            DeviceClass.MOYOUNG_W620 -> com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).dialogueMicrophone()
+            DeviceClass.MOYOUNG_W620 -> com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).dialogueMicrophone(onTurnEnd)
             DeviceClass.HEY_CYAN -> HeyCyanBleMicrophone()
             DeviceClass.TUNEBUDS -> com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsSppMicrophone(
                 com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager.getInstance(appContext),

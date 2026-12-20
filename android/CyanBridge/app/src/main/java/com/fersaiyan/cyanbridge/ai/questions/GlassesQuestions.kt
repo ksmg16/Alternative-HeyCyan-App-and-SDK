@@ -318,7 +318,7 @@ internal class GlassesQuestions private constructor(context: Context) : Question
     /** The dashboard's Test image button. */
     fun startImageQuestionFromUi() {
         if (selectedProfile().deviceClass == DeviceClass.MOYOUNG_W620) {
-            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).takeAiPhotoFromUi()
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).takeAiPhotoFromUi(context)
             return
         }
         if (host?.showAssistantSetupIfNeeded(AssistantTestKind.IMAGE) == true) {

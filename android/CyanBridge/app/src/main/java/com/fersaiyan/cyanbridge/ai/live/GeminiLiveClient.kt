@@ -62,6 +62,7 @@ class GeminiLiveClient(
         fun onUserSpeechActivity(active: Boolean) = Unit
         fun onTranscription(input: Boolean, text: String) = Unit
         fun onSetupComplete() = Unit
+        fun onBv300AudioStreamEnd() = Unit
         fun onModelOutputStarted() = Unit
         fun onModelTurnComplete() = Unit
         fun onAnnouncement(kind: GeminiLiveAnnouncement) = Unit
@@ -196,6 +197,7 @@ class GeminiLiveClient(
                 .onSuccess {
                     if (!session.active.get()) return@onSuccess
                     session.tokenConfig = it
+                    if (!allowImageTextFallback()) Bv300LiveDiagnostics.provider(it.model, it.viaProxy)
                     session.visionReportConfig = it
                     Log.i(TAG, "Live token ok mode=${it.mode} fallbackFrom=${it.fallbackFrom} renewable=${it.renewable} proxy=${it.viaProxy} model=${it.model} reservation=${it.reservationId} expires=${it.expiresAtMs} apiKey=${if (it.apiKey.isNullOrBlank()) "none" else "present"}")
                     announceFallbackOnce(it)
@@ -296,6 +298,14 @@ class GeminiLiveClient(
         ) sendPcm(audio.echoGate.filter(pcm))
     }
 
+    /** The SDK's normal AudioStop closes its PCM stream; Gemini's server owns turn detection. */
+    private fun onBv300AudioStreamEnd() {
+        if (allowImageTextFallback() || !session.active.get() || !session.setupComplete.get() || !audio.captureEnabled.get()) return
+        synchronized(pcmLock) {
+            if (socket?.send(GeminiLiveProtocol.buildAudioStreamEnd()) == true) listener.onBv300AudioStreamEnd()
+        }
+    }
+
     /** True while Live listens through EyeVue's BLE microphone (per-turn photos share that link). */
     val glassesBleInputActive: Boolean get() = audio.glassesMicActive
 
@@ -338,6 +348,13 @@ class GeminiLiveClient(
      */
     suspend fun sendImageQuestion(jpegBytes: ByteArray, prompt: String?): Boolean {
         val text = prompt?.takeIf { it.isNotBlank() }
+        // A new token window might be starting while the SDK finishes delivering a photo.
+        if (!allowImageTextFallback()) {
+            var waits = 0
+            while (session.active.get() && !session.setupComplete.get() && waits++ < 100) delay(100)
+            if (!session.active.get() || !session.setupComplete.get()) return false
+        }
+        val photoSocket = socket
         if (imageTurns.useSingleTurn(jpegBytes.size, hasPrompt = text != null) && text != null) {
             val accepted = queueImage(jpegBytes) {
                 socket?.send(GeminiLiveProtocol.buildClientImageTurn(GeminiLiveProtocol.IMAGE_MIME_TYPE, jpegBytes, text)) == true
@@ -350,6 +367,11 @@ class GeminiLiveClient(
         text ?: return queued
         if (queued) delay(IMAGE_INGEST_WAIT_MS)
         Log.i(TAG, "Live image question: text turn after frameQueued=$queued")
+        if (!allowImageTextFallback()) {
+            // Never send a photo question to a replacement socket which did not receive that photo.
+            return queued && photoSocket != null && socket === photoSocket && session.setupComplete.get() &&
+                photoSocket.send(GeminiLiveProtocol.buildClientTextTurn(text))
+        }
         if (queued || allowImageTextFallback()) sendTextTurn(text)
         return queued
     }
@@ -720,6 +742,7 @@ class GeminiLiveClient(
             "Connecting to Google",
         )
         imageTurns.onConnecting(direct = !config.viaProxy)
+        if (!allowImageTextFallback()) Bv300LiveDiagnostics.provider(config.model, config.viaProxy)
         val request = GeminiLiveProtocol.buildConnectRequest(
             config,
             session.visionReportId,
@@ -938,6 +961,7 @@ class GeminiLiveClient(
             storedSystemPrompt = { session.systemPrompt },
             tools = sessionTools,
         )
+        if (!allowImageTextFallback()) Bv300LiveDiagnostics.searchConfigured(setup.json)
         // Do not log the user-provided system instruction or session-resumption handle.
         Log.i(TAG, "Sending Live setup model=${config.model} serverProvided=${setup.serverProvided} resuming=${!session.sessionResumptionHandle.isNullOrBlank()}")
         check(webSocket.send(setup.json)) {
@@ -1008,6 +1032,7 @@ class GeminiLiveClient(
     }
 
     private fun onSetupComplete() {
+        if (!allowImageTextFallback()) Bv300LiveDiagnostics.setupConfirmed()
         session.socketListeningStartedAtMs = System.currentTimeMillis()
         session.preSetupFailures = 0
         session.tokenConfig?.takeIf { GeminiLiveSessionPolicy.requiresExplicitRestart(it) }?.let { config ->
@@ -1107,7 +1132,7 @@ class GeminiLiveClient(
                     audio.echoGate.minBargeInRms = Double.MAX_VALUE
                 }
                 Log.i(TAG, "Live glasses-mic input echoGate tail=${audio.echoGate.tailMs} ms")
-                audio.startGlassesMicInput(::offerGlassesMicPcm) {
+                audio.startGlassesMicInput(::offerGlassesMicPcm, onTurnEnd = ::onBv300AudioStreamEnd) {
                     if (audio.captureEnabled.get() && session.active.get()) {
                         if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(appContext) ==
                             com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {

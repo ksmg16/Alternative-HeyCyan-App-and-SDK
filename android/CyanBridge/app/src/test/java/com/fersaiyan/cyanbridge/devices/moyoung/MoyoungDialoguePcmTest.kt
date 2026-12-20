@@ -67,4 +67,30 @@ class MoyoungDialoguePcmTest {
         mic.offer(byteArrayOf(1, 2))
         assertEquals(1, received.size)
     }
+    @Test fun `normal device stop is delivered once and after buffered audio`() {
+        val mic = MoyoungDialoguePcm { 0L }
+        val events = mutableListOf<String>()
+        mic.begin(true)
+        mic.offer(byteArrayOf(1, 2))
+        mic.finish(cancelled = false)
+        mic.attachWithEnd(Any(), { events.add("pcm") }, { events.add("end") })
+        assertEquals(21, events.count { it == "pcm" })
+        assertEquals("end", events.last())
+        mic.finish(cancelled = false)
+        assertEquals(1, events.count { it == "end" })
+    }
+
+    @Test fun `cancel does not emit an end for an abandoned utterance`() {
+        val mic = MoyoungDialoguePcm { 0L }
+        var ends = 0
+        mic.begin(true)
+        mic.offer(byteArrayOf(1, 2))
+        mic.finish(cancelled = true)
+        mic.attachWithEnd(Any(), {}, { ends++ })
+        assertEquals(0, ends)
+        mic.begin(true)
+        mic.offer(byteArrayOf(3, 4))
+        mic.finish(cancelled = false)
+        assertEquals(1, ends)
+    }
 }

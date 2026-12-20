@@ -56,7 +56,7 @@ class GptRealtimeService : Service() {
     private val http by httpDelegate
     private val resampler = GptRealtimeProtocol.Resampler()
     private val playEpoch = AtomicInteger()
-    private data class Playback(val epoch: Int, val bytes: ByteArray)
+    private data class Playback(val epoch: Int, val bytes: ByteArray, val completionTicket: Long? = null)
     private val playback = Channel<Playback>(128)
     private val photos = ArrayDeque<Pair<ByteArray, String>>()
     private lateinit var audio: GeminiLiveAudioIo
@@ -71,6 +71,7 @@ class GptRealtimeService : Service() {
     private var routeTimeout: Job? = null
     private var pendingPhotos = 0
     private var outputRouteLastReported = ""
+    private var replyTicket: Long? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -89,6 +90,14 @@ class GptRealtimeService : Service() {
             for (packet in playback) {
                 if (packet.epoch == playEpoch.get() && ready) {
                     runCatching {
+                        val completion = packet.completionTicket
+                        if (completion != null) {
+                            audio.awaitPlaybackDrained(15_000L)
+                            scope.launch {
+                                if (packet.epoch == playEpoch.get()) com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.modelReplyFinished(completion)
+                            }
+                            return@runCatching
+                        }
                         audio.play(packet.bytes) {}
                         val route = audio.bv300PlaybackRouteLabel()
                         scope.launch {
@@ -109,6 +118,7 @@ class GptRealtimeService : Service() {
         if (!started) {
             started = true
             running = true
+            Bv300LiveDiagnostics.gptConnecting()
             if (!runCatching {
                 ServiceCompat.startForeground(this, ID, notification("GPT 연결 중"),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -124,6 +134,9 @@ class GptRealtimeService : Service() {
             scope.launch { delay(15 * 60_000L); finishSession("15분 세션 종료") }
             startTimeout = scope.launch { delay(30_000L); if (!ready) finishSession("GPT 연결 시간 초과") }
             connect(key)
+        }
+        if (intent.getBooleanExtra(REQUEST_PHOTO, false)) {
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.requestAiPhoto()
         }
         intent.getStringExtra(IMAGE)?.let { enqueuePhoto(it, intent.getStringExtra(PROMPT).orEmpty()) }
         return START_NOT_STICKY
@@ -158,6 +171,7 @@ class GptRealtimeService : Service() {
         when (event.optString("type")) {
             "session.updated" -> if (!ready) {
                 ready = true
+                Bv300LiveDiagnostics.setupConfirmed()
                 startTimeout?.cancel()
                 manager.notify(ID, notification("GPT 연결됨 · 안경 마이크 확인 중"))
                 startInput()
@@ -165,16 +179,24 @@ class GptRealtimeService : Service() {
             }
             "input_audio_buffer.speech_started" -> {
                 speechActive = true
+                replyTicket?.let { com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.modelReplyFinished(it, true) }
+                replyTicket = null
                 playEpoch.incrementAndGet()
                 audio.interruptPlayback()
             }
             "input_audio_buffer.speech_stopped" -> { speechActive = false; responding = true }
             "response.created" -> responding = true
             "response.output_audio.delta" -> {
+                Bv300LiveDiagnostics.response("GPT 서버 음성 응답 수신")
                 val bytes = Base64.decode(event.optString("delta"), Base64.DEFAULT)
+                if (bytes.isNotEmpty() && replyTicket == null) replyTicket = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.modelReplyStarted()
                 if (bytes.isNotEmpty() && !playback.trySend(Playback(playEpoch.get(), bytes)).isSuccess) finishSession("GPT 음성 버퍼 초과")
             }
-            "response.done" -> { responding = false; sendNextPhoto() }
+            "response.done" -> {
+                replyTicket?.let { if (!playback.trySend(Playback(playEpoch.get(), ByteArray(0), it)).isSuccess) finishSession("GPT 음성 버퍼 초과") }
+                replyTicket = null
+                responding = false; sendNextPhoto()
+            }
             "error" -> {
                 val code = event.optJSONObject("error")?.optString("code").orEmpty()
                 if (code == "conversation_already_has_active_response") {
@@ -264,10 +286,12 @@ class GptRealtimeService : Service() {
             }
             pendingPhotos--
             if (data != null && !finishing) {
+                Bv300LiveDiagnostics.photo("JPEG 검증 완료 · GPT 전송 대기")
                 photos.add(data to prompt.ifBlank { "안경으로 찍은 사진을 한국어로 설명해 주세요." })
                 manager.notify(ID, notification("BV300 안경 사진 수신 완료"))
                 sendNextPhoto()
             } else if (!finishing) {
+                Bv300LiveDiagnostics.photo("GPT 사진 검증 실패")
                 manager.notify(ID, notification("BV300 사진 검증 실패 · 사진 없이 답변하지 않음"))
             }
         }
@@ -317,8 +341,9 @@ class GptRealtimeService : Service() {
         val payload = GptRealtimeProtocol.imageItem(Base64.encodeToString(bytes, Base64.NO_WRAP), prompt)
         responding = true
         if (!ws.send(payload.toString()) || !ws.send(GptRealtimeProtocol.createResponse().toString())) {
+            Bv300LiveDiagnostics.photo("GPT 사진 전송 실패")
             finishSession("GPT 사진 전송 실패")
-        }
+        } else Bv300LiveDiagnostics.photo("GPT 사진 및 response.create 전송 요청 완료")
     }
 
     private fun notification(detail: String): android.app.Notification {
@@ -336,7 +361,10 @@ class GptRealtimeService : Service() {
     private fun finishSession(reason: String?) {
         if (finishing) return
         finishing = true; ready = false; running = false
+        replyTicket?.let { com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.modelReplyFinished(it, true) }
+        replyTicket = null
         if (reason != null) {
+            Bv300LiveDiagnostics.sessionError()
             Log.i("BV300GPT", reason)
             runCatching { manager.notify(ERROR_ID, NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("BV300 GPT 세션 종료")
@@ -372,13 +400,14 @@ class GptRealtimeService : Service() {
         private const val ID = 7318
         private const val ERROR_ID = 7319
         private const val STOP = "bv300.gpt.stop"
+        private const val REQUEST_PHOTO = "bv300.gpt.request_photo"
         private const val IMAGE = "bv300.gpt.image"
         private const val PROMPT = "bv300.gpt.prompt"
         @Volatile var running = false
             private set
 
-        fun start(context: Context, imagePath: String? = null, prompt: String? = null) {
-            val intent = Intent(context, GptRealtimeService::class.java).putExtra(IMAGE, imagePath).putExtra(PROMPT, prompt)
+        fun start(context: Context, imagePath: String? = null, prompt: String? = null, requestBv300Photo: Boolean = false) {
+            val intent = Intent(context, GptRealtimeService::class.java).putExtra(IMAGE, imagePath).putExtra(PROMPT, prompt).putExtra(REQUEST_PHOTO, requestBv300Photo)
             ContextCompat.startForegroundService(context, intent)
         }
 
