@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueLivePreviewManager
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueManager
 import com.fersaiyan.cyanbridge.devices.mentra.MentraLivePreviewManager
+import com.fersaiyan.cyanbridge.devices.moyoung.MoyoungLiveConnection
+import com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsLivePreviewManager
 import com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager
 import com.fersaiyan.cyanbridge.media.rtsp.GlassesLiveConnection
@@ -152,6 +154,34 @@ internal class WalkingAidLiveVideoCapture(
         }
     }
 
+    /** MoYoung is used here explicitly by Gemini Live while its video mode is selected. */
+    suspend fun collectMoyoung(onFrame: (VisionFrame) -> Unit) = coroutineScope {
+        val lastFrameAt = AtomicLong(System.currentTimeMillis())
+        var index = 0
+        val watchdog = launch {
+            delay(90_000L)
+            while (isActive) {
+                if (System.currentTimeMillis() - lastFrameAt.get() > 15_000L)
+                    throw IOException("BV300 영상 프레임이 수신되지 않습니다.")
+                delay(1_000L)
+            }
+        }
+        try {
+            collectVlc({
+                LibVlcLivePreviewManager(
+                    context, MoyoungLiveConnection(MoyoungW620Manager.getInstance(context)),
+                    deviceName = "BV300", tag = "MoyoungLive", networkCachingMs = 300,
+                    fileCachingMs = 300, liveCachingMs = 300, frameRotationDegrees = 0f, lowLatency = true,
+                )
+            }, "BV300") { bitmap ->
+                val now = System.currentTimeMillis()
+                lastFrameAt.set(now)
+                if (isActive) onFrame(VisionFrame(bitmap, timestampMs = now, captureIndex = index++))
+                else bitmap.recycle()
+            }
+        } finally { watchdog.cancel() }
+    }
+
     /** Glasses whose video plays through the shared LibVLC preview (Mentra Live, TuneBuds). */
     private suspend fun collectVlc(
         factory: () -> LibVlcLivePreviewManager,
@@ -224,3 +254,4 @@ internal class WalkingAidLiveVideoCapture(
         }
     }
 }
+

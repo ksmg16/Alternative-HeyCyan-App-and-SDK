@@ -146,8 +146,8 @@ android {
         // Meta DAT declares minSdk 29.
         minSdk = 29
         targetSdk = 36
-        versionCode = 50
-        versionName = "2.6.8"
+        versionCode = 51
+        versionName = "2.6.9"
         if (testAbi != null && !testAbi.trim().isEmpty()) {
             ndk.abiFilters.add(testAbi.trim())
         }
@@ -571,3 +571,4 @@ gradle.taskGraph.whenReady { graph ->
         zip.close()
     }
 }
+

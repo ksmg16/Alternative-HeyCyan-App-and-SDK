@@ -34,7 +34,7 @@ internal object GeminiLiveTools {
                 .put(
                     "description",
                     "Ask the user's phone agent to operate the phone or an app for them (open an app, play music, send a message, " +
-                        "set an alarm). Use it only when the user asks you to do something on their phone, not for questions about " +
+                        "set an alarm). For a BV300 current weather question, use task weather:<city> when its system prompt requests that. Otherwise use it only when the user asks you to do something on their phone, not for questions about " +
                         "how to do it. The agent asks the user to confirm calls, messages, email and alarms.",
                 )
                 .put(
@@ -54,3 +54,4 @@ internal object GeminiLiveTools {
         return if (functions.length() == 0) null else JSONArray().put(JSONObject().put("functionDeclarations", functions))
     }
 }
+

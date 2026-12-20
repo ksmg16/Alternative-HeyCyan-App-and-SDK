@@ -145,7 +145,7 @@ open class LibVlcLivePreviewManager internal constructor(
                 VlcFontCache.awaitReady(context)
                 val streamUrl = connection.open { label, detail -> updateState(label, detail, scanning = true) }
                 launch { throw connection.awaitFailure() }
-                Log.i(tag, "$deviceName shared video+audio: $streamUrl")
+                Log.i(tag, if (deviceName == "BV300") "BV300 video stream address received" else "$deviceName shared video+audio: $streamUrl")
                 runCatching { onRelayUrlChanged?.invoke(streamUrl) }
                 var attempt = 0
                 var lastError: Throwable? = null
@@ -160,7 +160,7 @@ open class LibVlcLivePreviewManager internal constructor(
                         if (!ready) throw IOException("Timed out waiting for the $deviceName RTSP stream")
                         _uiState.value = LivePreviewState(
                             stateLabel = "Playing",
-                            detail = streamUrl,
+                            detail = if (deviceName == "BV300") "BV300 안경 영상 연결" else streamUrl,
                             isPlaying = true,
                             streamUrl = streamUrl,
                             canStart = false,
@@ -273,7 +273,7 @@ open class LibVlcLivePreviewManager internal constructor(
             // never receives a null player. The host gates it by device profile.
             _uiState.value = LivePreviewState(
                 stateLabel = "Buffering",
-                detail = streamUrl,
+                detail = if (deviceName == "BV300") "BV300 안경 영상 연결" else streamUrl,
                 isPlaying = true,
                 streamUrl = streamUrl,
                 canStart = false,
@@ -347,3 +347,4 @@ open class LibVlcLivePreviewManager internal constructor(
  * relay only sets up the video track; voice comes from the Bluetooth microphone).
  */
 internal val lowLatencyLiveOptions = listOf(":clock-jitter=0", ":clock-synchro=0", ":no-audio")
+

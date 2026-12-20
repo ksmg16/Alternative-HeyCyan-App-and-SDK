@@ -9,6 +9,7 @@ internal object Bv300LiveDiagnostics {
     @Volatile private var search = "검색 설정 확인 전"
     @Volatile private var microphone = "안경 음성 대기"
     @Volatile private var image = "사진 요청 전"
+    @Volatile private var video = "라이브 영상 연결 전"
     @Volatile private var turn = "응답 대기"
     fun provider(model: String, proxy: Boolean) {
         val safe = model.take(100).replace(Regex("[^A-Za-z0-9_./-]"), "?")
@@ -33,8 +34,10 @@ internal object Bv300LiveDiagnostics {
         search = if (declared) "전송 설정에 Google 검색 선언 있음 (실행 미확인)" else "전송 설정에 Google 검색 선언 없음"
     }
     fun mic(value: String) { microphone = value }
+    fun video(value: String) { video = value }
     fun photo(value: String) { image = value }
     fun response(value: String) { turn = value }
     fun sessionError() { setup = "AI 서버 연결/세션 오류" }
-    fun summary(): String = listOf(provider, setup, search, microphone, image, turn).joinToString("\n")
+    fun summary(): String = listOf(provider, setup, search, microphone, image, video, turn).joinToString("\n")
 }
+

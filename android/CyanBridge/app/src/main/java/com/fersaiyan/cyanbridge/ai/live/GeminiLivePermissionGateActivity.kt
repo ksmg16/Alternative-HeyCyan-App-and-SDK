@@ -35,6 +35,12 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
         add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
+            if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this@GeminiLivePermissionGateActivity) ==
+                com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620 &&
+                !intent.getBooleanExtra(EXTRA_USE_GPT, false) &&
+                GeminiLiveVisionPreferences.liveVideoEnabled(this@GeminiLivePermissionGateActivity)) {
+                add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            }
         }
     }
 
@@ -116,3 +122,4 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
         }
     }
 }
+

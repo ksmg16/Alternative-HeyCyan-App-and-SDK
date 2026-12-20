@@ -23,11 +23,12 @@ object GeminiLiveInputRoute {
      * [override] (debug builds, `debug.cyanbridge.live_mic`) forces `ble` or `sco` for EyeVue and
      * HeyCyan in every mode.
      */
-    fun select(deviceClass: DeviceClass, visionMode: Int, vendorPcm: Boolean, override: String = ""): GeminiLiveInput {
+    fun select(deviceClass: DeviceClass, visionMode: Int, vendorPcm: Boolean, override: String = "", bv300HandsFreeAvailable: Boolean = false): GeminiLiveInput {
         val bleCapable = deviceClass == DeviceClass.EYEVUE || deviceClass == DeviceClass.HEY_CYAN ||
             deviceClass == DeviceClass.TUNEBUDS
         return when {
-            deviceClass == DeviceClass.MOYOUNG_W620 -> GeminiLiveInput.GLASSES_BLE_MIC
+            deviceClass == DeviceClass.MOYOUNG_W620 -> if (bv300HandsFreeAvailable)
+                GeminiLiveInput.PHONE_HEADSET else GeminiLiveInput.GLASSES_BLE_MIC
             vendorPcm -> GeminiLiveInput.VENDOR_PCM
             bleCapable && override == "sco" -> GeminiLiveInput.PHONE_HEADSET
             bleCapable && override == "ble" -> GeminiLiveInput.GLASSES_BLE_MIC
@@ -107,3 +108,4 @@ class PlaybackEchoGate(
         const val ECHO_PEAK_DECAY = 0.955
     }
 }
+

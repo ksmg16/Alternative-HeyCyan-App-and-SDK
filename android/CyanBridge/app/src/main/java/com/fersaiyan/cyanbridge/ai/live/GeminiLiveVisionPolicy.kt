@@ -42,6 +42,7 @@ object GeminiLiveVisionPolicy {
             maxVideoFps = 0.0,
         )
 
+        DeviceClass.MOYOUNG_W620,
         DeviceClass.EYEVUE,
         DeviceClass.TUNEBUDS,
         DeviceClass.MENTRA_LIVE -> GeminiLiveVisionCapabilities(
@@ -86,3 +87,4 @@ object GeminiLiveVisionPolicy {
         return nowMs - lastFrameSentMs >= refreshIntervalMs
     }
 }
+

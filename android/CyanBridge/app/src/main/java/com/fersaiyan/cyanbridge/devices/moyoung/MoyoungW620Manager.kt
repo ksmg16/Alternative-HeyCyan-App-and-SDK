@@ -32,6 +32,8 @@ import com.moyoung.glasses.conn.listener.CRPBleConnectionStateListener
 import com.moyoung.glasses.conn.listener.CRPWifiChangeListener
 import com.moyoung.glasses.conn.type.CRPWifiType
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -94,6 +96,15 @@ class MoyoungW620Manager private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val client = CRPBleClient.create(appContext)
     private val mediaMutex = Mutex()
+    private val liveUrlEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    // Only one Wi-Fi operation can own the SDK's connection. Never interfere with media sync.
+    @Volatile private var liveOwner: Any? = null
+    @Volatile private var liveConnection: CRPBleConnection? = null
+    private data class AutomaticPhoto(val ticket: Long, val result: CompletableDeferred<ByteArray>)
+    @Volatile private var automaticPhoto: AutomaticPhoto? = null
+    @Volatile private var ignoreLateAutomaticPhotoUntil = 0L
+    @Volatile internal var handsFreeMicActive = false
+    internal fun liveVideoActive(): Boolean = liveOwner != null
     private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val koreanImagePrompt = "안경으로 촬영한 사진의 글자와 사물을 분석하고 자연스러운 한국어로 핵심을 설명해 주세요. 외국어는 한국어로 번역하고 불확실하면 알려주세요."
@@ -222,6 +233,7 @@ class MoyoungW620Manager private constructor(context: Context) {
         connection = null
         device = null
         dialoguePcm.reset()
+        automaticPhoto?.result?.completeExceptionally(IOException("BV300 BLE 연결 끊김"))
         photoRequest.cancel()
         replyFlow.cancel()
         if (previous != null) {
@@ -263,7 +275,92 @@ class MoyoungW620Manager private constructor(context: Context) {
     }
 
     fun stopMediaSync() {
-        runCatching { connection?.disableWifi() }
+        if (liveOwner == null) runCatching { connection?.disableWifi() }
+    }
+
+    /** MoYoung's documented LIVE Wi-Fi mode yields a device-provided RTSP URL.
+     * Keep the lease until the player closes; Android may show its normal Wi-Fi join dialog.
+     */
+    internal suspend fun openLiveVideo(owner: Any, onStatus: (String, String) -> Unit): String =
+        withContext(Dispatchers.Main.immediate) {
+            check(mediaMutex.tryLock(owner)) { "다른 안경 Wi-Fi 작업이 진행 중입니다." }
+            liveOwner = owner
+            try {
+                val active = connectedOrNull()?.takeIf(::isSelectedConnection)
+                    ?: throw IOException("BV300 BLE 연결이 필요합니다.")
+                liveConnection = active
+                val url = coroutineScope {
+                    val address = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeout(WIFI_READY_TIMEOUT_MS + WIFI_CONNECTION_TIMEOUT_MS) {
+                            liveUrlEvents.first { MoyoungLiveUrlPolicy.usable(it) }
+                        }
+                    }
+                    val ready = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeout(WIFI_READY_TIMEOUT_MS) {
+                            wifiStateEvents.first {
+                                it.type == CRPWifiType.LIVE && it.state == CRPWifiChangeListener.STATE_SUCCESS
+                            }
+                        }
+                    }
+                    Bv300LiveDiagnostics.video("안경 LIVE Wi-Fi 시작 요청")
+                    onStatus("BV300 영상 연결", "안경 LIVE Wi-Fi 응답 대기")
+                    active.enableWifi(CRPWifiType.LIVE)
+                    ready.await()
+                    check(isSelectedConnection(active)) { "BV300 BLE 연결 끊김" }
+                    // The official SDK sample connects Wi-Fi after the mode has settled.
+                    delay(5_000L)
+                    val connected = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeout(WIFI_CONNECTION_TIMEOUT_MS) { wifiConnectionEvents.first { it } }
+                    }
+                    Bv300LiveDiagnostics.video("안경 LIVE 모드 응답 · Wi-Fi 연결 대기")
+                    onStatus("BV300 영상 연결", "Android Wi-Fi 연결 대기")
+                    active.connectWifi()
+                    connected.await()
+                    Bv300LiveDiagnostics.video("안경 Wi-Fi 연결 확인 · RTSP 주소 대기")
+                    address.await()
+                }
+                check(isSelectedConnection(active)) { "BV300 BLE 연결 끊김" }
+                Bv300LiveDiagnostics.video("안경 RTSP 주소 수신 · 첫 영상 프레임 대기")
+                url
+            } catch (error: Throwable) {
+                withContext(NonCancellable) { closeLiveVideo(owner) }
+                Bv300LiveDiagnostics.video("안경 LIVE 연결 실패 또는 취소 · 영상 미수신")
+                throw error
+            }
+        }
+
+    internal suspend fun closeLiveVideo(owner: Any): Unit = withContext(Dispatchers.Main.immediate) {
+        if (liveOwner !== owner) return@withContext
+        val active = liveConnection
+        liveConnection = null
+        try {
+            if (active != null && connection === active) {
+                runCatching { active.stopLive() }
+                runCatching { active.disableWifi() }
+            }
+        } finally {
+            liveOwner = null
+            mediaMutex.unlock(owner)
+        }
+    }
+
+    /** Automatic still capture for the active question, without starting a second AI turn. */
+    internal suspend fun captureLiveStill(): ByteArray = withContext(Dispatchers.Main.immediate) {
+        check(liveOwner == null) { "안경 라이브 영상이 사용 중입니다." }
+        val active = connectedOrNull()?.takeIf(::isSelectedConnection)
+            ?: throw IOException("BV300 BLE 연결이 필요합니다.")
+        val ticket = photoRequest.begin() ?: throw IOException("안경 사진 수신 대기 중")
+        val pending = AutomaticPhoto(ticket, CompletableDeferred())
+        automaticPhoto = pending
+        try {
+            Bv300LiveDiagnostics.photo("시각 질문 자동 촬영 명령 · SDK 응답 대기")
+            active.takePhoto(TakePhoto.PhotoMode.ModeAIRecognition)
+            withTimeout(12_000L) { pending.result.await() }
+        } finally {
+            if (automaticPhoto === pending) automaticPhoto = null
+            ignoreLateAutomaticPhotoUntil = SystemClock.elapsedRealtime() + (if (pending.result.isCompleted) 1_000L else 13_000L)
+            photoRequest.finish(ticket)
+        }
     }
 
     suspend fun downloadMedia(
@@ -345,6 +442,7 @@ class MoyoungW620Manager private constructor(context: Context) {
                         device = null
                         cleanupNotBefore = maxOf(cleanupNotBefore, SystemClock.elapsedRealtime() + MoyoungReconnectPolicy.SDK_CLOSE_GRACE_MS)
                         dialoguePcm.reset()
+                        automaticPhoto?.result?.completeExceptionally(IOException("BV300 BLE 연결 끊김"))
                         photoRequest.cancel()
                         replyFlow.cancel()
                         _state.value = _state.value.copy(
@@ -376,17 +474,22 @@ class MoyoungW620Manager private constructor(context: Context) {
         }
         activeConnection.setWifiListener(object : CRPWifiChangeListener {
             override fun onWifiStateChange(type: CRPWifiType, state: Int) {
+                if (connection !== activeConnection) return
                 Log.i(TAG, "Wi-Fi state type=$type state=$state")
                 wifiStateEvents.tryEmit(WifiStateEvent(type, state))
             }
 
             override fun onWifiConnectionStateChanged(connected: Boolean) {
+                if (connection !== activeConnection) return
                 Log.i(TAG, "Wi-Fi connected=$connected")
                 wifiConnectionEvents.tryEmit(connected)
             }
 
             override fun onLiveUrlChanged(url: String?) {
-                Log.d(TAG, "SDK media/live base URL=${url.orEmpty()}")
+                if (connection === activeConnection && liveConnection === activeConnection && !url.isNullOrBlank()) {
+                    // Do not store or log a local network address.
+                    liveUrlEvents.tryEmit(url)
+                }
             }
         })
     }
@@ -412,6 +515,10 @@ class MoyoungW620Manager private constructor(context: Context) {
     }
 
     internal fun requestAiPhoto() {
+        if (liveVideoActive()) {
+            toast("실시간 영상 사용 중입니다. 눈앞의 장면에 대해 말로 질문하세요.")
+            return
+        }
         val active = connection
         if (active == null || !isSelectedConnection(active)) {
             toast("BV300 안경을 먼저 연결하세요.")
@@ -473,7 +580,22 @@ class MoyoungW620Manager private constructor(context: Context) {
                 if (image == null || !isSelectedConnection(activeConnection)) return
                 // Capture the explicit command's ticket before asynchronous file I/O.
                 val ticket = photoRequest.currentTicket()
+                if (ticket == null && SystemClock.elapsedRealtime() < ignoreLateAutomaticPhotoUntil) return
                 if (ticket != null && !photoRequest.claim(ticket)) return
+                val pending = automaticPhoto?.takeIf { it.ticket == ticket }
+                if (pending != null) {
+                    Bv300LiveDiagnostics.photo("자동 촬영 SDK 사진 수신 · JPEG 검사 중")
+                    aiScope.launch {
+                        runCatching { Bv300PhotoEncoder.encode(image) }
+                            .onSuccess { jpeg ->
+                                if (automaticPhoto === pending && isSelectedConnection(activeConnection)) {
+                                    Bv300LiveDiagnostics.photo("자동 촬영 JPEG 확인 · 현재 음성 질문 연결")
+                                    pending.result.complete(jpeg)
+                                }
+                            }.onFailure { pending.result.completeExceptionally(it) }
+                    }
+                    return
+                }
                 Bv300LiveDiagnostics.photo("SDK 사진 파일 콜백 수신")
                 val sourceGeneration = dialogueGeneration.get()
                 aiScope.launch {
@@ -512,8 +634,8 @@ class MoyoungW620Manager private constructor(context: Context) {
                 if (stopped && !explicitPhotoPending) replyFlow.cancel()
                 Log.d(TAG, "MoYoung dialogue ended; cancelled=$stopped")
                 val endedGeneration = if (stopped) dialogueGeneration.incrementAndGet() else dialogueGeneration.get()
-                if (stopped && !explicitPhotoPending) mainHandler.post {
-                    if (endedGeneration == dialogueGeneration.get() && isSelectedConnection(activeConnection)) {
+                if (stopped && !explicitPhotoPending && !handsFreeMicActive && !liveVideoActive()) mainHandler.post {
+                    if (endedGeneration == dialogueGeneration.get() && isSelectedConnection(activeConnection) && !handsFreeMicActive && !liveVideoActive()) {
                         if (GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(appContext)
                         if (GptRealtimeService.running) GptRealtimeService.stop(appContext)
                     }
@@ -671,3 +793,4 @@ class MoyoungW620Manager private constructor(context: Context) {
         )
     }
 }
+

@@ -301,8 +301,26 @@ class GeminiLiveClient(
     /** The SDK's normal AudioStop closes its PCM stream; Gemini's server owns turn detection. */
     private fun onBv300AudioStreamEnd() {
         if (allowImageTextFallback() || !session.active.get() || !session.setupComplete.get() || !audio.captureEnabled.get()) return
-        synchronized(pcmLock) {
-            if (socket?.send(GeminiLiveProtocol.buildAudioStreamEnd()) == true) listener.onBv300AudioStreamEnd()
+        val generation = socketGeneration
+        val turnSocket = socket ?: return
+        scope.launch(Dispatchers.Main.immediate) {
+            // The SDK can stop immediately after the last voiced packet, without a silence edge.
+            // Let the automatic photo path observe speech end before closing the server turn.
+            if (session.speechActive.getAndSet(false)) {
+                speechDetector.reset()
+                listener.onUserSpeechActivity(false)
+            }
+            delay(500L)
+            val deadline = System.currentTimeMillis() + 13_000L
+            while (visualHoldArmed && session.active.get() && generation == socketGeneration &&
+                System.currentTimeMillis() < deadline) delay(50L)
+            synchronized(pcmLock) {
+                if (session.active.get() && session.setupComplete.get() && socket === turnSocket &&
+                    generation == socketGeneration && audio.captureEnabled.get() && !session.speechActive.get()) {
+                    flushDelayedAudio()
+                    if (turnSocket.send(GeminiLiveProtocol.buildAudioStreamEnd())) listener.onBv300AudioStreamEnd()
+                }
+            }
         }
     }
 
@@ -463,9 +481,11 @@ class GeminiLiveClient(
 
     /** HeyCyan stills take ~5–8 s with the headset link open (photo + per-packet download); others ~2–3 s. */
     private fun visualHoldTimeoutMs(): Long = debugProp("live_hold_ms").toLongOrNull()?.coerceIn(500L, 15_000L) ?: (
-        if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(appContext) ==
-            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.HEY_CYAN
-        ) HEYCYAN_VISUAL_HOLD_TIMEOUT_MS else VISUAL_HOLD_TIMEOUT_MS
+        when (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(appContext)) {
+            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.HEY_CYAN -> HEYCYAN_VISUAL_HOLD_TIMEOUT_MS
+            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620 -> 12_500L
+            else -> VISUAL_HOLD_TIMEOUT_MS
+        }
         )
 
     /** Prevents trailing silence from finalizing a turn before its fresh image is sent. */
@@ -1487,3 +1507,4 @@ class GeminiLiveClient(
         const val IMAGE_INGEST_WAIT_MS = 800L
     }
 }
+
