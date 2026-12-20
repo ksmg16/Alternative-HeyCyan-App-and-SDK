@@ -64,7 +64,7 @@ object Bv300AiSettings {
         }
         panel.addView(promptField)
         panel.addView(TextView(activity).apply {
-            text = "GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
+            text = "Gemini Live의 영상 방식은 기존 설정에서 라이브 영상 또는 자동 촬영을 선택합니다. 날씨는 도시명을 포함해 질문하세요(무료 Open-Meteo 조회). GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
         })
         panel.addView(Button(activity).apply {
             text = "BV300 연결·응답 진단"

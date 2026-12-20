@@ -81,8 +81,10 @@ class GeminiLiveVisionController(
     fun start() {
         if (active) return
         active = true
-        if (deviceClass == DeviceClass.MOYOUNG_W620) {
-            onStatus("BV300: 버튼 사진 수신 대기 · 연속 영상 미지원")
+        if (deviceClass == DeviceClass.MOYOUNG_W620 &&
+            GeminiLiveVisionPreferences.liveVideoEnabled(appContext)
+        ) {
+            startMoyoungStream()
             return
         }
         val streamMode = liveVideoMode()
@@ -154,7 +156,7 @@ class GeminiLiveVisionController(
                     endPhotoJob?.cancel()
                     endPhotoJob = null
                     if (!captureInProgress.get()) client.releaseAudioAfterVisualContext()
-                } else if (changedToSilent && streamJob == null &&
+                } else if (changedToSilent && (streamJob == null || streamFailed) &&
                     capabilities.mode == GeminiLiveVisionCapabilities.Mode.OPPORTUNISTIC_STILL
                 ) {
                     client.deferAudioForVisualContext()
@@ -203,6 +205,8 @@ class GeminiLiveVisionController(
      * `start` keeps the usual order.
      */
     private fun photoAtSpeechEnd(): Boolean {
+        if (deviceClass == DeviceClass.MOYOUNG_W620)
+            return (streamJob == null || streamFailed) && client.glassesBleInputActive
         if (deviceClass != DeviceClass.HEY_CYAN || !client.glassesBleInputActive) return false
         if (!com.fersaiyan.cyanbridge.BuildConfig.DEBUG) return true
         return runCatching {
@@ -233,6 +237,35 @@ class GeminiLiveVisionController(
             DeviceClass.MENTRA_LIVE -> WalkingAidVideoMode.MENTRA_VIDEO
             DeviceClass.TUNEBUDS -> WalkingAidVideoMode.TUNEBUDS_VIDEO
             else -> null // Meta keeps its DAT stream path (LIVE_FRAMES); others fall back to stills.
+        }
+    }
+
+    private fun startMoyoungStream() {
+        streamFailed = false
+        onStatus("BV300 라이브 영상 연결 시작 · 첫 프레임 대기")
+        streamJob = scope.launch {
+            try {
+                WalkingAidLiveVideoCapture(appContext, featureName = "BV300 Gemini Live").collectMoyoung { frame ->
+                    if (!active) {
+                        frame.bitmap.recycle()
+                        return@collectMoyoung
+                    }
+                    val previous = latestStreamFrame.getAndSet(frame)
+                    if (previous == null) {
+                        Bv300LiveDiagnostics.video("BV300 안경 RTSP 영상 프레임 수신")
+                        onStatus("BV300 안경 영상 수신 · 말로 질문하세요")
+                    }
+                    previous?.bitmap?.recycle()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                streamFailed = true
+                latestStreamFrame.getAndSet(null)?.bitmap?.recycle()
+                Bv300LiveDiagnostics.video("BV300 영상 수신 실패 · 자동 촬영 모드로 전환")
+                if (active) onStatus("BV300 라이브 영상 실패 · 다음 질문부터 자동 촬영 시도")
+                Log.w(TAG, "BV300 live video failed", error)
+            }
         }
     }
 
@@ -272,6 +305,7 @@ class GeminiLiveVisionController(
             frame?.bitmap?.recycle()
             // The video holds the glasses (no stills while it runs); it is still starting or stalled.
             onStatus("Glasses vision: live video not delivering frames yet")
+            if (deviceClass == DeviceClass.MOYOUNG_W620) Bv300LiveDiagnostics.video("BV300 최신 영상 프레임 미수신")
             return
         }
         if (!automaticImageAllowed() || encodingInProgress.get()) {
@@ -279,7 +313,7 @@ class GeminiLiveVisionController(
             return
         }
         val signature = frame.bitmap.signature()
-        if (!sceneChanged(signature)) {
+        if (deviceClass != DeviceClass.MOYOUNG_W620 && !sceneChanged(signature)) {
             frame.bitmap.recycle()
             onStatus("Glasses vision: same view as the last image; not resent")
             return
@@ -293,6 +327,10 @@ class GeminiLiveVisionController(
                     lastVideoFrameSentMs = System.currentTimeMillis()
                     Log.i(TAG, "Speech turn: stream frame sent (${jpeg.size} bytes, age ${now - frame.timestampMs} ms)")
                     onStatus("Glasses vision: newest live frame sent")
+                    if (deviceClass == DeviceClass.MOYOUNG_W620)
+                        Bv300LiveDiagnostics.video("BV300 최신 영상 프레임 Gemini 전송 요청 완료")
+                } else if (deviceClass == DeviceClass.MOYOUNG_W620) {
+                    Bv300LiveDiagnostics.video("BV300 영상 프레임 AI 전송 실패")
                 }
             } finally {
                 frame.bitmap.recycle()
@@ -399,11 +437,15 @@ class GeminiLiveVisionController(
                     captured = true
                     if (active) {
                         val sent = if (client.labelledStills()) client.sendLabelledStill(jpeg) else client.sendVideoFrame(jpeg)
+                        if (deviceClass == DeviceClass.MOYOUNG_W620)
+                            Bv300LiveDiagnostics.photo(if (sent) "자동 촬영 JPEG Gemini 전송 요청 완료" else "자동 촬영 JPEG AI 전송 실패")
                         if (sent) onStatus("Glasses vision: fresh still queued")
                         else onStatus("Glasses vision: image was not queued; Live connection is not ready")
                     }
                 }.onFailure { error ->
                     captureError = error
+                    if (deviceClass == DeviceClass.MOYOUNG_W620)
+                        Bv300LiveDiagnostics.photo("BV300 자동 촬영 또는 전송 실패")
                     if (active) onStatus("Glasses vision: ${error.message ?: "automatic still unavailable"}")
                 }
             } finally {
@@ -537,3 +579,4 @@ class GeminiLiveVisionController(
         const val SCENE_CHANGE_THRESHOLD = 6
     }
 }
+

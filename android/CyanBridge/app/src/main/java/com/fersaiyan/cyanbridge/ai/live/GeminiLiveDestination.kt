@@ -210,9 +210,21 @@ private class AndroidGeminiLiveSession(
     }
 
     /** The screen session honours end_session like the glasses-button service; phone tasks stay there. */
-    override fun liveTools(): List<String> = listOf(GeminiLiveTools.END_SESSION)
+    override fun liveTools(): List<String> = if (isBv300()) listOf(GeminiLiveTools.END_SESSION, GeminiLiveTools.PHONE_TASK)
+        else listOf(GeminiLiveTools.END_SESSION)
+
+    private fun isBv300() = com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(context) ==
+        com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620
 
     override fun onToolCall(id: String, name: String, args: JSONObject) = onMain {
+        if (name == GeminiLiveTools.PHONE_TASK && isBv300()) {
+            val task = args.optString(GeminiLiveTools.PHONE_TASK_ARG).trim()
+            scope.launch {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Bv300Weather.fetch(task) }
+                client.sendToolResponse(id, name, result)
+            }
+            return@onMain
+        }
         if (name != GeminiLiveTools.END_SESSION) {
             client.sendToolResponse(id, name, JSONObject().put("result", "error").put("message", "Unknown tool"))
             return@onMain
@@ -281,3 +293,4 @@ private class AndroidGeminiLiveSession(
         const val END_AFTER_REPLY_TIMEOUT_MS = 8_000L
     }
 }
+

@@ -96,14 +96,33 @@ jobs:
           "$manager" --list > /tmp/sdk-list.txt
           grep -E 'platforms;android-37|ndk;27.2.12479018|cmake;3.22.1' /tmp/sdk-list.txt || true
           "$manager" "platforms;android-37.1" "ndk;27.2.12479018" "cmake;3.22.1"
-      - name: Configure Maven Central alternate official endpoint
+      - name: Select available Maven Central HTTPS endpoint
         run: |
+          set -euo pipefail
+          central=""
+          # Probe multiple real build dependencies before selecting a single Central endpoint.
+          # Keep the canonical repository first; use a published mirror if a host is unavailable.
+          for base in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2 https://repo1.maven.org/maven2; do
+            if curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 15 "$base/com/google/code/gson/gson/2.11.0/gson-2.11.0.pom" -o /dev/null &&
+               curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 15 "$base/org/jetbrains/kotlin/kotlin-stdlib/2.3.21/kotlin-stdlib-2.3.21.pom" -o /dev/null &&
+               curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 8 --max-time 15 "$base/org/ow2/asm/asm/9.9/asm-9.9.pom" -o /dev/null; then
+              central="$base"
+              break
+            fi
+          done
+          if [ -z "$central" ]; then
+            echo "::error::No tested Maven Central HTTPS endpoint is currently available."
+            exit 1
+          fi
+          echo "Using Maven Central endpoint: $central"
+          echo "BV300_MAVEN_CENTRAL=$central" >> "$GITHUB_ENV"
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/central-endpoint.gradle" <<'EOF'
           import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          def central = System.getenv('BV300_MAVEN_CENTRAL')
           def replaceCentral = { repo ->
-              if (repo instanceof MavenArtifactRepository && repo.url?.host == 'repo.maven.apache.org') {
-                  repo.setUrl('https://repo1.maven.org/maven2')
+              if (central && repo instanceof MavenArtifactRepository && repo.url?.host in ['repo.maven.apache.org', 'repo1.maven.org', 'maven-central.storage-download.googleapis.com']) {
+                  repo.setUrl(central)
               }
           }
           gradle.beforeSettings { settings ->
@@ -207,7 +226,7 @@ jobs:
           free -h
           common=(--no-daemon --no-configuration-cache --max-workers=1 "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" "-Pkotlin.daemon.jvmargs=-Xmx4g" -PtestAbi=arm64-v8a -PmetaDatZeroAppId=true -PreleaseWithoutNpu=true)
           ./gradlew "${common[@]}" :app:assembleRelease
-          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest' --tests '*GeminiLiveDirectTokenTest' --tests '*MoyoungW620ManagerTest' --tests '*MoyoungDialoguePcmTest' --tests '*GeminiLiveInputRouteTest' --tests '*MoyoungReconnectPolicyTest' --tests '*Bv300ConversationPolicyTest' --tests '*MoyoungAiPhotoRequestTest' --tests '*MoyoungReplyFlowTest'
+          ./gradlew "${common[@]}" :app:testDebugUnitTest --tests '*GptRealtimeProtocolTest' --tests '*GeminiLiveProtocolTest' --tests '*GeminiLiveDirectTokenTest' --tests '*MoyoungW620ManagerTest' --tests '*MoyoungDialoguePcmTest' --tests '*GeminiLiveInputRouteTest' --tests '*MoyoungReconnectPolicyTest' --tests '*Bv300ConversationPolicyTest' --tests '*MoyoungAiPhotoRequestTest' --tests '*MoyoungReplyFlowTest' --tests '*GeminiLiveVisionPolicyTest' --tests '*GeminiLiveVisionPreferencesTest' --tests '*GeminiLiveVisualAudioHoldTest'
       - name: Audit release APK and merged manifest
         run: |
           set -euo pipefail

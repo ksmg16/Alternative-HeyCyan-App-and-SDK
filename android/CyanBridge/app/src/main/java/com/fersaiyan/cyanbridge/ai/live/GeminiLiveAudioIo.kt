@@ -151,6 +151,21 @@ internal class GeminiLiveAudioIo(
         }.getOrDefault("")
     }
 
+    /** Only the selected BV300's communication input qualifies; never choose another headset
+     * or silently send the handset mic as glasses audio. */
+    private fun bv300HeadsetInput(): AudioDeviceInfo? {
+        if (DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return null
+        val selected = DeviceProfileStore.loadLastSelected(appContext)
+        return runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).singleOrNull { input ->
+                (input.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    input.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    MoyoungHandsFreePolicy.matches(input.productName.toString(), input.address,
+                        selected?.advertisedName, selected?.macAddress)
+            }
+        }.getOrNull()
+    }
+
     fun inputRoute(): GeminiLiveInput {
         val deviceClass = DeviceProfileStore.selectedClass(appContext)
         val route = GeminiLiveInputRoute.select(
@@ -158,6 +173,7 @@ internal class GeminiLiveAudioIo(
             GeminiLiveVisionPreferences.imageDelaySeconds(appContext),
             vendorPcm = usesVendorPcmInput(),
             override = liveMicOverride(),
+            bv300HandsFreeAvailable = bv300HeadsetInput() != null,
         )
         val connected = when (deviceClass) {
             DeviceClass.EYEVUE -> EyevueManager.instanceOrNull()?.isConnected() == true
@@ -299,7 +315,15 @@ internal class GeminiLiveAudioIo(
      */
     @Synchronized
     fun startPhoneInput(keepRunning: () -> Boolean, onPcm: (ByteArray) -> Unit, onError: (String) -> Unit = onCaptureError) {
-        configureAudioRoute()
+        val bv300 = DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
+        val preferred = if (bv300) bv300HeadsetInput() else null
+        if (bv300 && preferred == null) {
+            captureEnabled.set(false)
+            Bv300LiveDiagnostics.mic("BV300 통화 마이크 미연결 · 음성 버튼 경로 필요")
+            onError("BV300 통화 마이크가 연결되지 않았습니다.")
+            return
+        }
+        configureAudioRoute(preferred?.productName?.toString())
         startPlayback(AudioAttributes.USAGE_VOICE_COMMUNICATION)
         val owner = session
         val newRecorder = try {
@@ -307,6 +331,8 @@ internal class GeminiLiveAudioIo(
                 source = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 sampleRateHz = INPUT_SAMPLE_RATE_HZ,
                 bufferBytes = { minBuffer -> maxOf(minBuffer, INPUT_CHUNK_BYTES * 4) },
+                preferredDevice = preferred,
+                requirePreferredDevice = bv300,
             )
         } catch (error: PcmRecorder.OpenException) {
             captureEnabled.set(false)
@@ -329,13 +355,43 @@ internal class GeminiLiveAudioIo(
         if (debugSwitch("live_aec")) attachEchoCanceller(newRecorder.audioSessionId)
         recorderJob = scope.launch {
             val buffer = ByteArray(INPUT_CHUNK_BYTES)
-            newRecorder.start()
-            while (keepRunning() && captureEnabled.get()) {
-                val count = newRecorder.read(buffer, 0, buffer.size, blocking = true)
-                if (count > 0) {
-                    val packet = if (count == buffer.size) buffer else buffer.copyOf(count)
-                    onPcm(packet)
+            val manager = if (bv300) com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull() else null
+            try {
+                if (!newRecorder.start() && bv300) {
+                    captureEnabled.set(false)
+                    onError("BV300 통화 마이크를 시작할 수 없습니다.")
+                    return@launch
                 }
+                if (bv300) {
+                    val deadline = SystemClock.elapsedRealtime() + 3_000
+                    while (keepRunning() && captureEnabled.get() &&
+                        newRecorder.routedDevice?.id != preferred?.id && SystemClock.elapsedRealtime() < deadline) delay(100)
+                    if (!keepRunning() || !captureEnabled.get()) return@launch
+                    if (newRecorder.routedDevice?.id != preferred?.id) {
+                        captureEnabled.set(false)
+                        Bv300LiveDiagnostics.mic("BV300 실제 통화 마이크 경로 미확인 · 음성 전송 중지")
+                        onError("BV300 안경 통화 마이크를 확인하지 못했습니다.")
+                        return@launch
+                    }
+                    manager?.handsFreeMicActive = true
+                    Bv300LiveDiagnostics.mic("BV300 안경 통화 마이크 확인 · 연속 듣기")
+                }
+                while (keepRunning() && captureEnabled.get()) {
+                    val count = newRecorder.read(buffer, 0, buffer.size, blocking = true)
+                    if (bv300 && newRecorder.routedDevice?.id != preferred?.id) {
+                        captureEnabled.set(false)
+                        Bv300LiveDiagnostics.mic("BV300 통화 마이크 연결 끊김 · 음성 전송 중지")
+                        onError("BV300 안경 통화 마이크 연결이 끊겼습니다.")
+                        break
+                    }
+                    if (count > 0) {
+                        val packet = if (count == buffer.size) buffer else buffer.copyOf(count)
+                        onPcm(packet)
+                    }
+                }
+            } finally {
+                manager?.handsFreeMicActive = false
+                if (bv300) owner?.closeRecorder(newRecorder)
             }
         }
     }
@@ -508,9 +564,9 @@ internal class GeminiLiveAudioIo(
         playback = null
     }
 
-    private fun configureAudioRoute() {
+    private fun configureAudioRoute(preferredDeviceName: String? = null) {
         if (liveAudioRouteConfigured) return
-        val route = session?.connectRouteNow() ?: return
+        val route = session?.connectRouteNow(preferredDeviceName) ?: return
         liveAudioRouteConfigured = true
         Log.i(TAG, "Live audio route selectedBluetooth=${route.bluetoothActive} device=${route.inputDevice?.productName}")
     }
@@ -554,3 +610,4 @@ internal class GeminiLiveAudioIo(
         const val PLAYBACK_IDLE_MARGIN_MS = 500L
     }
 }
+

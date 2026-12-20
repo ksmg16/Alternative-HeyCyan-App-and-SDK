@@ -289,9 +289,12 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this) ==
                 com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620
         ) {
-            if (com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.hasDialogueAudio() == true)
-                "BV300 안경 음성 수신 확인"
-            else "BV300 AI 버튼 음성 수신 대기"
+            val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()
+            when {
+                manager?.handsFreeMicActive == true -> "BV300 안경 마이크 연속 듣기"
+                manager?.hasDialogueAudio() == true -> "BV300 안경 음성 수신 확인"
+                else -> "BV300 AI 버튼 음성 수신 대기"
+            }
         } else "Microphone: on"
 
         val routeStatus = if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this) ==
@@ -533,7 +536,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     /** [GeminiLiveTools] this session can honour; phone tasks only when the Local Agent is set up. */
     override fun liveTools(): List<String> = buildList {
         add(GeminiLiveTools.END_SESSION)
-        if (com.fersaiyan.cyanbridge.localagent.LocalAgentController.unavailableReason(this@GeminiLiveForegroundService) == null) {
+        if (isBv300() || com.fersaiyan.cyanbridge.localagent.LocalAgentController.unavailableReason(this@GeminiLiveForegroundService) == null) {
             add(GeminiLiveTools.PHONE_TASK)
         }
     }
@@ -548,6 +551,11 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 }
                 GeminiLiveTools.PHONE_TASK -> {
                     val task = args.optString(GeminiLiveTools.PHONE_TASK_ARG).trim()
+                    if (isBv300() && Bv300Weather.isWeatherTask(task)) {
+                        val result = withContext(Dispatchers.IO) { Bv300Weather.fetch(task) }
+                        if (!stopping && client === sessionClient) sessionClient.sendToolResponse(id, name, result)
+                        return@launch
+                    }
                     val unavailable = com.fersaiyan.cyanbridge.localagent.LocalAgentController.unavailableReason(this@GeminiLiveForegroundService)
                     when {
                         task.isEmpty() -> sessionClient.sendToolResponse(
@@ -748,3 +756,4 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         }
     }
 }
+

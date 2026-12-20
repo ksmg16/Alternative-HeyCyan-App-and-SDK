@@ -3,6 +3,9 @@ package com.fersaiyan.cyanbridge.ai.live
 import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GeminiLiveInputRouteTest {
@@ -20,11 +23,19 @@ class GeminiLiveInputRouteTest {
     }
 
     @Test
-    fun `MoYoung always uses native decoded audio without SCO fallback`() {
+    fun `MoYoung retains native decoded audio absent a matching headset`() {
         for (mode in listOf(0, 2, 3)) {
             assertEquals(GeminiLiveInput.GLASSES_BLE_MIC, GeminiLiveInputRoute.select(DeviceClass.MOYOUNG_W620, mode, vendorPcm = false))
             assertEquals(GeminiLiveInput.GLASSES_BLE_MIC, GeminiLiveInputRoute.select(DeviceClass.MOYOUNG_W620, mode, vendorPcm = true, override = "sco"))
         }
+    }
+
+    @Test
+    fun `MoYoung can choose verified headset route for hands free conversations`() {
+        assertEquals(GeminiLiveInput.PHONE_HEADSET,
+            GeminiLiveInputRoute.select(DeviceClass.MOYOUNG_W620, 3, vendorPcm = false, bv300HandsFreeAvailable = true))
+        assertEquals(GeminiLiveInput.GLASSES_BLE_MIC,
+            GeminiLiveInputRoute.select(DeviceClass.MOYOUNG_W620, 3, vendorPcm = false, bv300HandsFreeAvailable = false))
     }
 
     @Test
@@ -33,6 +44,16 @@ class GeminiLiveInputRouteTest {
         assertEquals(2, GeminiLiveVisionPreferences.resolve(null, DeviceClass.HEY_CYAN))
         assertEquals(3, GeminiLiveVisionPreferences.resolve(0, DeviceClass.EYEVUE))
         assertEquals(2, GeminiLiveVisionPreferences.resolve(10, DeviceClass.EYEVUE))
+    }
+
+    @Test
+    fun `BV300 headset and weather task are bounded to their intended input`() {
+        assertTrue(MoyoungHandsFreePolicy.matches("BV300", "01:02", "BV300", "03:04"))
+        assertFalse(MoyoungHandsFreePolicy.matches("Other headset", "01:02", "BV300", "03:04"))
+        assertEquals("서울", Bv300Weather.cityFromTask("weather:서울"))
+        assertNull(Bv300Weather.cityFromTask("weather:https://example.org"))
+        assertNull(Bv300Weather.cityFromTask("call:서울"))
+        assertEquals("눈", Bv300Weather.weatherDescription(73))
     }
 
     @Test
@@ -51,3 +72,4 @@ class GeminiLiveInputRouteTest {
 
     private fun tone(amplitude: Int) = ByteArray(640) { i -> if (i % 4 < 2) (if (i % 2 == 0) amplitude and 0xFF else amplitude shr 8).toByte() else 0 }
 }
+

@@ -15,6 +15,8 @@ class GeminiLiveGlassesImageCapture(context: Context) {
     suspend fun capture(quality: ImageThumbnailQuality): ByteArray = when (
         DeviceProfileStore.selectedClass(appContext)
     ) {
+        DeviceClass.MOYOUNG_W620 ->
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).captureLiveStill()
         DeviceClass.HEY_CYAN, DeviceClass.EYEVUE, DeviceClass.TUNEBUDS, DeviceClass.MENTRA_LIVE ->
             GlassesAiPhotoCapture(appContext).capture(quality.sdkValue).jpeg
         else -> error("Selected glasses do not support automatic Live images")
@@ -32,3 +34,4 @@ class GeminiLiveGlassesImageCapture(context: Context) {
         }
     }
 }
+
