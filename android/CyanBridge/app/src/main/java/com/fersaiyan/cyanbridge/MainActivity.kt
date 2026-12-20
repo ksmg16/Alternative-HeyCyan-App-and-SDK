@@ -14,7 +14,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
-import com.fersaiyan.cyanbridge.ui.VersionUpdateChecker
 import com.fersaiyan.cyanbridge.ui.OfficialHeyCyanWarningDialog
 import com.fersaiyan.cyanbridge.localagent.LocalAgentController
 import com.fersaiyan.cyanbridge.localagent.LocalAgentIntents
@@ -902,8 +901,8 @@ class MainActivity : AppCompatActivity() {
         observeLivePreviewState()
         observeWifiAdbDebugState()
         logLargeDataHandlerMethodsOnce()
-        // Check for app updates
-        VersionUpdateChecker.checkForUpdates(this)
+        // Personal BV300 APKs use a different signing key from upstream CyanBridge.
+        // Update only through the dedicated BV300 AI settings link, never the upstream store.
         // Load the glasses scan-name hints and refresh them from the website (~weekly).
         com.fersaiyan.cyanbridge.devices.GlassesCatalogClient.loadAndRefresh(this)
         com.fersaiyan.cyanbridge.localmodels.readiness.LocalModelReadinessMonitor.onAppOpened(this) // resume/prepare the model

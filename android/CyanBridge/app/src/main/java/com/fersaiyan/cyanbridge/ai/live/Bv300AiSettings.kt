@@ -2,6 +2,10 @@ package com.fersaiyan.cyanbridge.ai.live
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import com.fersaiyan.cyanbridge.BuildConfig
+import com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager
 import android.content.Context
 import android.text.InputType
 import android.widget.EditText
@@ -17,6 +21,7 @@ import androidx.security.crypto.MasterKey
 /** Personal BV300 provider settings. Secrets are local, never built into the APK. */
 object Bv300AiSettings {
     private const val PREFS = "bv300_ai_secure"
+    private const val UPDATE_PAGE = "https://github.com/ksmg16/Alternative-HeyCyan-App-and-SDK/actions/workflows/bv300-android-build.yml"
     const val DEFAULT_PROMPT = "당신은 안경으로 대화하는 한국어 AI 비서입니다. 자연스러운 한국어로 간결하고 정확히 답하세요. 외국어는 요청에 따라 통역하고, 이미지에서 확인할 수 없는 것은 추측하지 마세요."
 
     private fun prefs(context: Context) = EncryptedSharedPreferences.create(
@@ -71,15 +76,58 @@ object Bv300AiSettings {
                     .setPositiveButton("확인", null).show()
             }
         })
+        panel.addView(TextView(activity).apply {
+            text = "아래 기능은 저장된 AI 엔진과 프롬프트를 사용합니다. 변경한 설정은 먼저 저장하세요."
+        })
         panel.addView(Button(activity).apply {
-            text = "저장된 GPT 연결 테스트"
+            text = "실시간 AI 대화 시작 (저장된 엔진)"
             setOnClickListener {
-                if (apiKey(activity).isBlank()) {
-                    Toast.makeText(activity, "먼저 API 키를 입력하고 저장하세요.", Toast.LENGTH_LONG).show()
-                } else if (GeminiLiveForegroundService.sessionRunning) {
-                    Toast.makeText(activity, "Gemini 세션을 먼저 종료하세요.", Toast.LENGTH_LONG).show()
+                val manager = MoyoungW620Manager.instanceOrNull()
+                if (manager?.isConnected() != true) {
+                    Toast.makeText(activity, "BV300 안경을 먼저 연결하세요.", Toast.LENGTH_LONG).show()
+                } else if (usesGpt(activity) && apiKey(activity).isBlank()) {
+                    Toast.makeText(activity, "OpenAI API 키를 먼저 저장하세요.", Toast.LENGTH_LONG).show()
+                } else if (GeminiLiveForegroundService.sessionRunning || GptRealtimeService.running) {
+                    Toast.makeText(activity, "이미 AI 세션이 실행 중입니다. 안경 AI 버튼을 눌러 말하세요.", Toast.LENGTH_LONG).show()
                 } else {
-                    GeminiLivePermissionGateActivity.launch(activity, "ko-KR", DEFAULT_PROMPT, useGpt = true)
+                    manager.startVoiceFromUi(activity)
+                }
+            }
+        })
+        panel.addView(Button(activity).apply {
+            text = "안경 카메라 사진 질문"
+            setOnClickListener {
+                val manager = MoyoungW620Manager.instanceOrNull()
+                if (manager?.isConnected() != true) {
+                    Toast.makeText(activity, "BV300 안경을 먼저 연결하세요.", Toast.LENGTH_LONG).show()
+                } else if (usesGpt(activity) && apiKey(activity).isBlank()) {
+                    Toast.makeText(activity, "OpenAI API 키를 먼저 저장하세요.", Toast.LENGTH_LONG).show()
+                } else if ((usesGpt(activity) && GeminiLiveForegroundService.sessionRunning) ||
+                    (!usesGpt(activity) && GptRealtimeService.running)) {
+                    Toast.makeText(activity, "다른 AI 세션을 먼저 종료하세요.", Toast.LENGTH_LONG).show()
+                } else {
+                    manager.takeAiPhotoFromUi(activity)
+                }
+            }
+        })
+        panel.addView(Button(activity).apply {
+            text = "실시간 AI 대화 종료"
+            setOnClickListener {
+                if (GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(activity)
+                if (GptRealtimeService.running) GptRealtimeService.stop(activity)
+                Toast.makeText(activity, "AI 대화 종료 요청을 보냈습니다.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        panel.addView(TextView(activity).apply {
+            text = "현재 BV300 버전: ${BuildConfig.VERSION_NAME}\n업데이트는 이 앱 전용 서명 APK만 사용하세요. 기존 앱을 삭제하지 않고 덮어 설치합니다."
+        })
+        panel.addView(Button(activity).apply {
+            text = "BV300 전용 업데이트 확인"
+            setOnClickListener {
+                runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_PAGE)))
+                }.onFailure {
+                    Toast.makeText(activity, "브라우저에서 BV300 GitHub 빌드 페이지를 열지 못했습니다.", Toast.LENGTH_LONG).show()
                 }
             }
         })
