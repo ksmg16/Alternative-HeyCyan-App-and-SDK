@@ -71,7 +71,7 @@ class MoyoungW620Manager private constructor(context: Context) {
         private const val WIFI_READY_TIMEOUT_MS = 30_000L
         private const val WIFI_CONNECTION_TIMEOUT_MS = 45_000L
         private const val DOWNLOAD_TIMEOUT_MS = 180_000L
-        private const val PROBE_TIMEOUT_MS = 15_000L
+        private const val PROBE_TIMEOUT_MS = 25_000L
 
         @Volatile
         private var instance: MoyoungW620Manager? = null
@@ -121,6 +121,11 @@ class MoyoungW620Manager private constructor(context: Context) {
 
     @Volatile private var device: CRPBleDevice? = null
     @Volatile private var connection: CRPBleConnection? = null
+    // The vendor SDK stores one process-wide BluetoothGatt; all connect/close work is serialized on main.
+    private var connectEpoch = 0L
+    private var cleanupNotBefore = 0L
+    private var pendingConnect: Runnable? = null
+    private var attemptTimeout: Runnable? = null
 
     val state: StateFlow<MoyoungW620State> = _state.asStateFlow()
 
@@ -128,57 +133,108 @@ class MoyoungW620Manager private constructor(context: Context) {
         com.fersaiyan.cyanbridge.glasses.GlassesLinkState.follow(com.fersaiyan.cyanbridge.glasses.GlassesLinkState.Source.MOYOUNG, _state.map { it.protocolState == "CONNECTED" })
     }
 
-    @Synchronized
     fun connect(address: String, deviceName: String? = null) {
-        val normalizedAddress = address.trim()
-        if (normalizedAddress.isBlank()) {
-            updateError("No MoYoung Bluetooth address was selected")
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { connect(address, deviceName) }
             return
         }
-        if (isConnected() && _state.value.deviceAddress.equals(normalizedAddress, ignoreCase = true)) return
+        val normalizedAddress = address.trim().uppercase()
+        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(normalizedAddress)) {
+            updateError("MoYoung connection failed: invalid Bluetooth address")
+            return
+        }
+        val previous = _state.value
+        if (MoyoungReconnectPolicy.reuse(previous.deviceAddress, normalizedAddress,
+                previous.protocolState == "CONNECTING", isConnected())) return
 
+        cancelConnectWork()
+        val epoch = ++connectEpoch
+        // Do not make a new GATT while the SDK's asynchronous close still owns its global GATT.
+        if (device != null) closeCurrentLink()
         dialoguePcm.reset()
-        runCatching { device?.disconnect() }
         _state.value = MoyoungW620State(
             connectionLabel = "Connecting to MoYoung / W620",
             protocolState = "CONNECTING",
             deviceAddress = normalizedAddress,
             deviceName = deviceName,
         )
+        val task = Runnable {
+            if (epoch == connectEpoch) {
+                pendingConnect = null
+                openLink(epoch, normalizedAddress)
+            }
+        }
+        pendingConnect = task
+        mainHandler.postDelayed(task, MoyoungReconnectPolicy.waitForClose(SystemClock.elapsedRealtime(), cleanupNotBefore))
+    }
+
+    private fun openLink(epoch: Long, address: String) {
         try {
-            val nextDevice = client.getBleDevice(normalizedAddress)
+            check(client.isBluetoothEnable) { "Bluetooth is off" }
+            val nextDevice = client.getBleDevice(address)
                 ?: throw IOException("MoYoung SDK could not open the selected BLE device")
+            // Store the device before connect() so a partial initialization can be closed.
+            device = nextDevice
             val nextConnection = nextDevice.connect()
                 ?: throw IOException("MoYoung SDK did not create a BLE connection")
-            device = nextDevice
             connection = nextConnection
             installListeners(nextConnection)
-            if (nextDevice.isConnected) onConnected(nextConnection)
+            // Android's getConnectionState may still see the old GATT; only the SDK's
+            // service/descriptor/MTU-ready callback proves this new session is usable.
+            val timeout = Runnable {
+                if (epoch == connectEpoch && connection === nextConnection &&
+                    _state.value.protocolState == "CONNECTING") {
+                    closeCurrentLink()
+                    updateError("MoYoung connection failed: BLE connection timed out. Tap Reconnect.")
+                }
+            }
+            attemptTimeout = timeout
+            mainHandler.postDelayed(timeout, MoyoungReconnectPolicy.ATTEMPT_TIMEOUT_MS)
         } catch (error: Throwable) {
             Log.e(TAG, "MoYoung connection initialization failed", error)
-            runCatching { device?.disconnect() }
-            connection = null
-            device = null
+            closeCurrentLink()
             val cause = generateSequence(error) { it.cause?.takeUnless { next -> next === it } }.take(8).last()
-            updateError("MoYoung connection failed: ${cause.javaClass.simpleName}: ${cause.message ?: error.message.orEmpty()}")
+            updateError("MoYoung connection failed: ${cause.javaClass.simpleName}")
+        }
+    }
+
+    private fun cancelConnectWork() {
+        pendingConnect?.let { mainHandler.removeCallbacks(it) }
+        attemptTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingConnect = null
+        attemptTimeout = null
+    }
+
+    private fun closeCurrentLink() {
+        cancelConnectWork()
+        val previous = device
+        connection = null
+        device = null
+        dialoguePcm.reset()
+        if (previous != null) {
+            cleanupNotBefore = maxOf(cleanupNotBefore, SystemClock.elapsedRealtime() + MoyoungReconnectPolicy.SDK_CLOSE_GRACE_MS)
+            runCatching { previous.disconnect() }
         }
     }
 
     fun disconnect() {
-        dialoguePcm.reset()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { disconnect() }
+            return
+        }
+        ++connectEpoch
         runCatching { connection?.disableWifi() }
-        runCatching { device?.disconnect() }
-        device = null
-        connection = null
+        closeCurrentLink()
         _state.value = MoyoungW620State()
     }
 
-    fun isConnected(): Boolean = device?.isConnected == true && _state.value.protocolState == "CONNECTED"
+    fun isConnected(): Boolean = _state.value.protocolState == "CONNECTED" &&
+        runCatching { device?.isConnected == true }.getOrDefault(false)
 
     suspend fun probe(address: String, deviceName: String?): Boolean {
         connect(address, deviceName)
         val identified = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-            state.filter { it.protocolState == "CONNECTED" }.first()
+            state.filter { it.protocolState == "CONNECTED" && it.deviceAddress.equals(address.trim(), ignoreCase = true) }.first()
             true
         } == true
         if (!identified) disconnect()
@@ -256,25 +312,37 @@ class MoyoungW620Manager private constructor(context: Context) {
     private fun installListeners(activeConnection: CRPBleConnection) {
         installExperimentalLiveListener(activeConnection)
         activeConnection.setConnectionStateListener { newState ->
-            if (connection !== activeConnection) return@setConnectionStateListener
-            when (newState) {
-                CRPBleConnectionStateListener.STATE_CONNECTED -> onConnected(activeConnection)
-                CRPBleConnectionStateListener.STATE_CONNECTING -> {
-                    _state.value = _state.value.copy(
-                        connectionLabel = "Connecting to MoYoung / W620",
-                        protocolState = "CONNECTING",
-                    )
-                }
-                else -> {
-                    dialoguePcm.reset()
-                    _state.value = _state.value.copy(
-                        connectionLabel = "MoYoung / W620 disconnected",
-                        protocolState = "DISCONNECTED",
-                    )
+            mainHandler.post {
+                if (connection !== activeConnection) return@post
+                when (newState) {
+                    CRPBleConnectionStateListener.STATE_CONNECTED -> {
+                        attemptTimeout?.let { mainHandler.removeCallbacks(it) }
+                        attemptTimeout = null
+                        onConnected(activeConnection)
+                    }
+                    CRPBleConnectionStateListener.STATE_CONNECTING -> {
+                        if (_state.value.protocolState != "CONNECTED") {
+                            _state.value = _state.value.copy(connectionLabel = "Connecting to MoYoung / W620", protocolState = "CONNECTING")
+                        }
+                    }
+                    else -> {
+                        // SDK itself closes this GATT asynchronously after the disconnect callback.
+                        cancelConnectWork()
+                        connection = null
+                        device = null
+                        cleanupNotBefore = maxOf(cleanupNotBefore, SystemClock.elapsedRealtime() + MoyoungReconnectPolicy.SDK_CLOSE_GRACE_MS)
+                        dialoguePcm.reset()
+                        _state.value = _state.value.copy(
+                            connectionLabel = "MoYoung / W620 disconnected",
+                            protocolState = "DISCONNECTED",
+                            batteryPercent = null,
+                        )
+                    }
                 }
             }
         }
         activeConnection.setBatteryListener { battery ->
+            if (connection !== activeConnection) return@setBatteryListener
             _state.value = _state.value.copy(
                 batteryPercent = battery.lvl.coerceIn(0, 100),
                 isCharging = battery.charging,
@@ -282,7 +350,7 @@ class MoyoungW620Manager private constructor(context: Context) {
             )
         }
         activeConnection.setMediaFileChangeListener { files ->
-            if (files != null) {
+            if (connection === activeConnection && files != null) {
                 _state.value = _state.value.copy(
                     photoCount = files.photoCount,
                     videoCount = files.videoCount,
@@ -396,13 +464,13 @@ class MoyoungW620Manager private constructor(context: Context) {
 
     private fun onConnected(activeConnection: CRPBleConnection) {
         _state.value = _state.value.copy(
-            connectionLabel = "MoYoung / W620 connected",
+            connectionLabel = "Connected",
             protocolState = "CONNECTED",
             lastError = null,
         )
-        activeConnection.syncTime()
-        activeConnection.queryBattery()
-        activeConnection.queryNewMediaFile()
+        runCatching { activeConnection.syncTime() }.onFailure { Log.w(TAG, "MoYoung time sync failed") }
+        runCatching { activeConnection.queryBattery() }.onFailure { Log.w(TAG, "MoYoung battery query failed") }
+        runCatching { activeConnection.queryNewMediaFile() }.onFailure { Log.w(TAG, "MoYoung media count query failed") }
     }
 
     private suspend fun awaitSdkDownload(

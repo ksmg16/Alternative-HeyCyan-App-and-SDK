@@ -1,0 +1,25 @@
+package com.fersaiyan.cyanbridge.devices.moyoung
+
+/** Same-device retries must not disconnect an active SDK GATT or interrupt service discovery. */
+internal object MoyoungReconnectPolicy {
+    const val ATTEMPT_TIMEOUT_MS = 18_000L
+    const val SDK_CLOSE_GRACE_MS = 2_000L
+
+    fun reuse(currentAddress: String?, requestedAddress: String, connecting: Boolean, ready: Boolean): Boolean =
+        currentAddress.equals(requestedAddress, ignoreCase = true) && (connecting || ready)
+
+    fun waitForClose(now: Long, closeNotBefore: Long): Long =
+        (closeNotBefore - now).coerceAtLeast(0L)
+}
+
+/** An address or an unambiguous exact advertising name is required; never choose another headset. */
+internal object MoyoungMediaOutputPolicy {
+    data class Peer(val id: Int, val address: String, val name: String)
+
+    fun select(peers: List<Peer>, address: String, name: String?): Int? {
+        val matchingAddress = peers.filter { address.isNotBlank() && it.address.equals(address, ignoreCase = true) }
+        if (matchingAddress.size == 1) return matchingAddress.single().id
+        val expectedName = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return peers.filter { it.name.trim().equals(expectedName, ignoreCase = true) }.singleOrNull()?.id
+    }
+}

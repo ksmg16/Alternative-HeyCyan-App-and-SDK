@@ -22,6 +22,7 @@ import com.fersaiyan.cyanbridge.audio.AudioSessionHandle
 import com.fersaiyan.cyanbridge.audio.AudioSessionListener
 import com.fersaiyan.cyanbridge.audio.PcmRecorder
 import com.fersaiyan.cyanbridge.devices.DeviceProfileStore
+import com.fersaiyan.cyanbridge.devices.moyoung.MoyoungMediaOutputPolicy
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueBleMicrophone
 import com.fersaiyan.cyanbridge.devices.heycyan.HeyCyanBleMicrophone
 import com.fersaiyan.cyanbridge.audio.VendorPcmMicrophone
@@ -83,6 +84,7 @@ internal class GeminiLiveAudioIo(
     /** Usage of the current [playback] track (voice communication on SCO, media on A2DP). */
     private var playbackUsage = AudioAttributes.USAGE_VOICE_COMMUNICATION
     private var playbackIdleJob: Job? = null
+    private var lastMoyoungOutputCheckAt = Long.MIN_VALUE / 2
 
     private var recorder: PcmRecorder? = null
     private var recorderJob: Job? = null
@@ -385,7 +387,33 @@ internal class GeminiLiveAudioIo(
             .setBufferSizeInBytes(minBuffer * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-            .also { it.play() }
+            .also { track ->
+                preferMoyoungMediaOutput(track, force = true)
+                track.play()
+            }
+    }
+
+    /** Choose the paired BV300's media output explicitly, not another connected headset. */
+    private fun preferMoyoungMediaOutput(track: AudioTrack, force: Boolean = false) {
+        if (playbackUsage != AudioAttributes.USAGE_MEDIA || DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastMoyoungOutputCheckAt < 1_000L) return
+        lastMoyoungOutputCheckAt = now
+        val profile = DeviceProfileStore.loadLastSelected(appContext) ?: return
+        runCatching {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (android.os.Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            }
+            val id = MoyoungMediaOutputPolicy.select(outputs.map {
+                MoyoungMediaOutputPolicy.Peer(it.id, it.address, it.productName.toString())
+            }, profile.macAddress, profile.advertisedName)
+            val selected = outputs.singleOrNull { it.id == id } ?: return
+            if (track.preferredDevice?.id != selected.id) {
+                val accepted = track.setPreferredDevice(selected)
+                Log.i(TAG, "BV300 media output preference accepted=$accepted")
+            }
+        }.onFailure { Log.w(TAG, "BV300 media output selection failed") }
     }
 
     /** Blocking write of 24 kHz PCM16; [onWritten] receives each successful write's byte count. */
@@ -393,6 +421,8 @@ internal class GeminiLiveAudioIo(
         if (playback == null) startPlayback()
         setMentraOwnAudioPlaying(true)
         val track = playback ?: return
+        // The Bluetooth media profile may connect after Live opened its AudioTrack.
+        preferMoyoungMediaOutput(track)
         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
             runCatching { track.play() }
         }

@@ -1,0 +1,34 @@
+package com.fersaiyan.cyanbridge.devices.moyoung
+
+import com.fersaiyan.cyanbridge.shared.ui.accessible.GlassesLink
+import com.fersaiyan.cyanbridge.shared.ui.accessible.glassesLink
+import org.junit.Assert.*
+import org.junit.Test
+
+class MoyoungReconnectPolicyTest {
+    @Test fun `BV300 prefixed connected is not disconnected in accessibility mode`() {
+        assertEquals(GlassesLink.CONNECTED, glassesLink("MoYoung / W620 connected"))
+        assertEquals(GlassesLink.CONNECTED, glassesLink("Connected"))
+        assertEquals(GlassesLink.DISCONNECTED, glassesLink("MoYoung / W620 disconnected."))
+        assertEquals(GlassesLink.CONNECTING, glassesLink("Connecting to MoYoung / W620"))
+        assertEquals(GlassesLink.DISCONNECTED, glassesLink("MoYoung connection failed: BLE timeout"))
+    }
+
+    @Test fun `manual and periodic attempts share an in-flight or ready link`() {
+        assertTrue(MoyoungReconnectPolicy.reuse("AB:CD", "ab:cd", true, false))
+        assertTrue(MoyoungReconnectPolicy.reuse("AB:CD", "ab:cd", false, true))
+        assertFalse(MoyoungReconnectPolicy.reuse("AB:CD", "ab:cd", false, false))
+        assertFalse(MoyoungReconnectPolicy.reuse("AB:CD", "EF:01", true, false))
+        assertEquals(2000L, MoyoungReconnectPolicy.waitForClose(100L, 2100L))
+        assertEquals(0L, MoyoungReconnectPolicy.waitForClose(2101L, 2100L))
+    }
+
+    @Test fun `only exact address or unambiguous glasses name selects media speaker`() {
+        val other = MoyoungMediaOutputPolicy.Peer(1, "AA", "Buds")
+        val glasses = MoyoungMediaOutputPolicy.Peer(2, "BB", "BV300")
+        assertEquals(2, MoyoungMediaOutputPolicy.select(listOf(other, glasses), "BB", "BV300"))
+        assertEquals(2, MoyoungMediaOutputPolicy.select(listOf(other, glasses), "CC", "BV300"))
+        assertNull(MoyoungMediaOutputPolicy.select(listOf(other), "CC", "BV300"))
+        assertNull(MoyoungMediaOutputPolicy.select(listOf(glasses, glasses.copy(id = 3, address = "DD")), "CC", "BV300"))
+    }
+}

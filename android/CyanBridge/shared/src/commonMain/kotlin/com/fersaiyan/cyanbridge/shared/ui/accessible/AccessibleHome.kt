@@ -31,7 +31,7 @@ enum class GlassesLink { CONNECTED, CONNECTING, DISCONNECTED }
 fun glassesLink(connectionLabel: String): GlassesLink {
     val label = connectionLabel.trim().trimEnd('.', '…').lowercase()
     return when {
-        label == "connected" -> GlassesLink.CONNECTED
+        label == "connected" || label == "moyoung / w620 connected" -> GlassesLink.CONNECTED
         label.startsWith("connecting") -> GlassesLink.CONNECTING
         else -> GlassesLink.DISCONNECTED
     }
@@ -111,6 +111,9 @@ private fun AccessibleHomeScreen(
     val notice = assistantNotice(state.agentLastError)
     AccessibleScreen(title = stringResource(Res.string.a11y_home_title), onBack = null) {
         InfoCard(body = status, modifier = Modifier.announceChanges(status), testTag = "a11y_home_status")
+        if (link == GlassesLink.DISCONNECTED && state.connectionLabel.startsWith("MoYoung connection failed:", ignoreCase = true)) {
+            InfoCard(state.connectionLabel, modifier = Modifier.announceChanges(state.connectionLabel), testTag = "a11y_bv300_connection_error")
+        }
         if (audioMissing) {
             val text = stringResource(Res.string.a11y_audio_missing)
             InfoCard(text, modifier = Modifier.announceChanges(text), testTag = "a11y_audio_missing")

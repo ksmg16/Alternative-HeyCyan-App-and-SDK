@@ -214,7 +214,8 @@ object AutoPairManager {
                 Log.d(TAG, "Skipping MoYoung reconnect ($reason): suppressed")
                 return
             }
-            MoyoungW620Manager.getInstance(context).connect(mac)
+            val profile = DeviceProfileStore.loadLastSelected(context) ?: return
+            MoyoungW620Manager.getInstance(context).connect(profile.macAddress, profile.advertisedName)
             return
         }
         if (DeviceProfileStore.selectedClass(context) == DeviceClass.MEMOMIND) {
@@ -439,7 +440,8 @@ object AutoPairManager {
             return true
         }
         if (DeviceProfileStore.selectedClass(context) == DeviceClass.MOYOUNG_W620) {
-            MoyoungW620Manager.getInstance(context).connect(mac)
+            val profile = DeviceProfileStore.loadLastSelected(context) ?: return false
+            MoyoungW620Manager.getInstance(context).connect(profile.macAddress, profile.advertisedName)
             return true
         }
 

@@ -68,6 +68,17 @@ class BluetoothReceiver : BroadcastReceiver() {
                 val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                 // The pairing-time protocol check's own short link: not a glasses connection to follow.
                 if (com.fersaiyan.cyanbridge.devices.GattServiceProbe.isProbing(device?.address)) return
+                if (device != null && DeviceProfileStore.selectedClass(context) ==
+                    com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {
+                    val profile = DeviceProfileStore.loadLastSelected(context) ?: return
+                    val name = runCatching { device.name }.getOrNull()
+                    // Classic media and BLE may use different addresses. Reconnect only the
+                    // stored BLE identity, never replace it with the audio ACL address.
+                    val matches = profile.macAddress.equals(device.address, ignoreCase = true) ||
+                        (!profile.advertisedName.isNullOrBlank() && profile.advertisedName.equals(name, ignoreCase = true))
+                    if (matches) AutoPairManager.requestConnect(context, reason = "moyoung_audio_acl_connected")
+                    return
+                }
                 if (device != null && DeviceProfileStore.isEyevueSelected(context)) {
                     // EyeVue: only the saved glasses count (their link coming up means they are on and near).
                     val eyevue = DeviceProfileStore.loadLastSelected(context)?.macAddress
