@@ -416,6 +416,26 @@ internal class GeminiLiveAudioIo(
         }.onFailure { Log.w(TAG, "BV300 media output selection failed") }
     }
 
+    /** Actual Android route, not just setPreferredDevice's requested route. */
+    fun bv300PlaybackRouteLabel(): String {
+        val routed = runCatching { playback?.routedDevice }.getOrNull()
+            ?: return "음성 출력: 아직 미확인"
+        val profile = DeviceProfileStore.loadLastSelected(appContext)
+            ?: return "음성 출력: 아직 미확인"
+        val selected = MoyoungMediaOutputPolicy.select(
+            listOf(MoyoungMediaOutputPolicy.Peer(routed.id, routed.address, routed.productName.toString())),
+            profile.macAddress, profile.advertisedName,
+        )
+        return when {
+            routed.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || routed.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ->
+                "음성 출력: 휴대폰"
+            selected == routed.id && (routed.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                routed.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || routed.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ->
+                "음성 출력: BV300 안경"
+            else -> "음성 출력: 다른 장치 또는 확인 불가"
+        }
+    }
+
     /** Blocking write of 24 kHz PCM16; [onWritten] receives each successful write's byte count. */
     fun play(bytes: ByteArray, onWritten: (Int) -> Unit) {
         if (playback == null) startPlayback()

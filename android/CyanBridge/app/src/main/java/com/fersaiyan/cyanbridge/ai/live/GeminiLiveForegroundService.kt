@@ -286,11 +286,16 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             else "BV300 AI 버튼 음성 수신 대기"
         } else "Microphone: on"
 
+        val routeStatus = if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this) ==
+            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {
+            "\n" + (client?.bv300PlaybackRouteLabel() ?: "음성 출력: 아직 미확인")
+        } else ""
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Gemini Live • CyanBridge")
             .setContentText(contentText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText + "\n" + micStatus))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText + "\n" + micStatus + routeStatus))
             .setContentIntent(openIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -563,12 +568,27 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 val image = turn.imagePath?.let { path -> runCatching { File(path).readBytes() }.getOrNull() }
                 if (image != null && image.isNotEmpty()) {
                     // The frame first, the prompt once it has landed (see GeminiLiveClient.sendImageQuestion).
-                    if (client?.sendImageQuestion(image, turn.prompt) == true) visionController?.onVisualContextSent()
+                    if (client?.sendImageQuestion(image, turn.prompt) == true) {
+                        visionController?.onVisualContextSent()
+                        if (isBv300()) reportBv300Photo("BV300 안경 사진 전송 요청 완료")
+                    } else if (isBv300()) reportBv300Photo("BV300 안경 사진 전송 실패 · 사진 없이 질문하지 않음")
                 } else {
                     if (turn.imagePath != null) Log.w(TAG, "Live question image could not be read")
-                    turn.prompt?.let { client?.sendTextTurn(it) }
+                    if (turn.imagePath != null && isBv300()) {
+                        reportBv300Photo("BV300 사진 읽기 실패 · 사진 없이 질문하지 않음")
+                    } else turn.prompt?.let { client?.sendTextTurn(it) }
                 }
             }
+        }
+    }
+
+    private fun isBv300() = com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this) ==
+        com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620
+
+    private fun reportBv300Photo(status: String) {
+        serviceScope.launch(Dispatchers.Main) {
+            visionStatus = status
+            updateNotification()
         }
     }
 

@@ -28,6 +28,8 @@ object Bv300AiSettings {
 
     fun usesGpt(context: Context): Boolean = runCatching { prefs(context).getBoolean("gpt", false) }.getOrDefault(false)
     fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
+    fun engineName(context: Context): String = if (usesGpt(context)) "GPT Realtime" else "Gemini Live"
+    fun livePrompt(context: Context): String = Bv300ConversationPolicy.systemPrompt(prompt(context))
     fun prompt(context: Context): String = runCatching { prefs(context).getString("prompt", DEFAULT_PROMPT).orEmpty() }.getOrDefault(DEFAULT_PROMPT).ifBlank { DEFAULT_PROMPT }
 
     fun show(activity: Activity) {

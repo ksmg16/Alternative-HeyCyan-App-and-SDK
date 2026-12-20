@@ -9,6 +9,8 @@ import com.fersaiyan.cyanbridge.audio.VendorPcmMicrophone
 import android.util.Log
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
+import com.moyoung.glasses.conn.protos.TakePhoto
 import com.moyoung.glasses.conn.listener.CRPAiDialogueListener
 import com.fersaiyan.cyanbridge.ai.live.Bv300AiSettings
 import com.fersaiyan.cyanbridge.ai.live.GptRealtimeService
@@ -93,6 +95,8 @@ class MoyoungW620Manager private constructor(context: Context) {
     private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val koreanImagePrompt = "안경으로 촬영한 사진의 글자와 사물을 분석하고 자연스러운 한국어로 핵심을 설명해 주세요. 외국어는 한국어로 번역하고 불확실하면 알려주세요."
+    private val photoRequest = MoyoungAiPhotoRequest { SystemClock.elapsedRealtime() }
+    private var lastVoiceLaunchAt = Long.MIN_VALUE / 2
     private val dialoguePcm = MoyoungDialoguePcm { SystemClock.elapsedRealtime() }
     private val dialogueGeneration = java.util.concurrent.atomic.AtomicLong()
     fun hasDialogueAudio(): Boolean = dialoguePcm.hasAudio()
@@ -211,6 +215,7 @@ class MoyoungW620Manager private constructor(context: Context) {
         connection = null
         device = null
         dialoguePcm.reset()
+        photoRequest.cancel()
         if (previous != null) {
             cleanupNotBefore = maxOf(cleanupNotBefore, SystemClock.elapsedRealtime() + MoyoungReconnectPolicy.SDK_CLOSE_GRACE_MS)
             runCatching { previous.disconnect() }
@@ -332,6 +337,7 @@ class MoyoungW620Manager private constructor(context: Context) {
                         device = null
                         cleanupNotBefore = maxOf(cleanupNotBefore, SystemClock.elapsedRealtime() + MoyoungReconnectPolicy.SDK_CLOSE_GRACE_MS)
                         dialoguePcm.reset()
+                        photoRequest.cancel()
                         _state.value = _state.value.copy(
                             connectionLabel = "MoYoung / W620 disconnected",
                             protocolState = "DISCONNECTED",
@@ -376,15 +382,53 @@ class MoyoungW620Manager private constructor(context: Context) {
         })
     }
 
+    /** Home voice always uses the BV300-selected Live engine, never the legacy phone assistant. */
+    fun startVoiceFromUi(context: Context) {
+        if (!isConnected()) {
+            toast("BV300 안경을 먼저 연결하세요.")
+            return
+        }
+        toast("${Bv300AiSettings.engineName(appContext)} · 안경 AI 버튼을 눌러 말하세요.")
+        requestKoreanLive(launchContext = context)
+    }
+
+    /** An explicit user tap requests the SDK's AI-recognition photo, not a phone camera frame. */
+    fun takeAiPhotoFromUi() {
+        val active = connection
+        if (active == null || !isSelectedConnection(active)) {
+            toast("BV300 안경을 먼저 연결하세요.")
+            return
+        }
+        val ticket = photoRequest.begin()
+        if (ticket == null) {
+            toast("이미 안경 사진을 기다리고 있습니다.")
+            return
+        }
+        toast("BV300 안경 카메라 촬영 요청 · 사진 수신 대기")
+        runCatching { active.takePhoto(TakePhoto.PhotoMode.ModeAIRecognition) }.onFailure {
+            photoRequest.finish(ticket)
+            toast("BV300 사진 촬영 명령 실패")
+            return
+        }
+        mainHandler.postDelayed({
+            if (photoRequest.timeout(ticket)) toast("BV300 사진 수신 시간 초과 · 사진 없이 답변하지 않습니다.")
+        }, MoyoungAiPhotoRequest.TIMEOUT_MS)
+    }
+
+    private fun toast(message: String) {
+        mainHandler.post { Toast.makeText(appContext, message, Toast.LENGTH_LONG).show() }
+    }
+
     /** SDK dialogue callbacks: the Jieli decoder delivers 16 kHz mono PCM, not compressed Opus. */
     private fun installExperimentalLiveListener(activeConnection: CRPBleConnection) {
         activeConnection.setAiDialogueListener(object : CRPAiDialogueListener {
             override fun onDialogueStart() {
                 if (!isSelectedConnection(activeConnection)) return
                 val generation = dialogueGeneration.incrementAndGet()
+                val fromPhotoRequest = photoRequest.isPending()
                 dialoguePcm.begin(hasMicPermission())
                 mainHandler.post {
-                    if (generation == dialogueGeneration.get() && isSelectedConnection(activeConnection) && !GeminiLiveForegroundService.sessionRunning && !GptRealtimeService.running) {
+                    if (generation == dialogueGeneration.get() && isSelectedConnection(activeConnection) && !fromPhotoRequest && !photoRequest.isPending() && !GeminiLiveForegroundService.sessionRunning && !GptRealtimeService.running) {
                         requestKoreanLive()
                     }
                 }
@@ -398,6 +442,10 @@ class MoyoungW620Manager private constructor(context: Context) {
 
             override fun onDialogueImageChange(image: File?) {
                 if (image == null || !isSelectedConnection(activeConnection)) return
+                // Capture the explicit command's ticket before asynchronous file I/O.
+                val ticket = photoRequest.currentTicket()
+                if (ticket != null && !photoRequest.claim(ticket)) return
+                val sourceGeneration = dialogueGeneration.get()
                 aiScope.launch {
                     runCatching {
                         check(image.isFile && image.length() in 4L..8_000_000L) { "Invalid MoYoung image size" }
@@ -412,16 +460,25 @@ class MoyoungW620Manager private constructor(context: Context) {
                         File.createTempFile("ai-", ".jpg", folder).apply { writeBytes(jpeg) }
                     }.onSuccess { localImage ->
                         mainHandler.post {
-                            if (isSelectedConnection(activeConnection)) requestKoreanLive(localImage.absolutePath)
-                            else localImage.delete()
+                            val fresh = if (ticket != null) photoRequest.finish(ticket) else
+                                sourceGeneration == dialogueGeneration.get()
+                            if (fresh && isSelectedConnection(activeConnection)) {
+                                toast("BV300 안경 사진 수신 완료 · ${Bv300AiSettings.engineName(appContext)} 분석")
+                                requestKoreanLive(localImage.absolutePath)
+                            } else localImage.delete()
                         }
-                    }.onFailure { Log.w(TAG, "MoYoung AI photo forwarding failed", it) }
+                    }.onFailure {
+                        if (ticket != null) photoRequest.finish(ticket)
+                        toast("BV300 사진 수신 또는 검증 실패 · 사진 없이 답변하지 않습니다.")
+                        Log.w(TAG, "MoYoung AI photo forwarding failed", it)
+                    }
                 }
             }
 
             override fun onDialogueStop(stopped: Boolean) {
                 if (!isSelectedConnection(activeConnection)) return
                 dialoguePcm.finish(cancelled = stopped)
+                if (stopped) photoRequest.cancel()
                 Log.d(TAG, "MoYoung dialogue ended; cancelled=$stopped")
                 val endedGeneration = if (stopped) dialogueGeneration.incrementAndGet() else dialogueGeneration.get()
                 if (stopped) mainHandler.post {
@@ -438,13 +495,18 @@ class MoyoungW620Manager private constructor(context: Context) {
         connection === candidate && isConnected() &&
             DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
 
-    private fun requestKoreanLive(imagePath: String? = null) {
+    private fun requestKoreanLive(imagePath: String? = null, launchContext: Context = appContext) {
+        if (imagePath == null) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastVoiceLaunchAt < 2500L) return
+            lastVoiceLaunchAt = now
+        }
         runCatching {
             if (Bv300AiSettings.usesGpt(appContext)) {
                 if (GptRealtimeService.running) {
                     if (imagePath != null) GptRealtimeService.start(appContext, imagePath, koreanImagePrompt)
                 } else {
-                    GeminiLivePermissionGateActivity.launch(appContext, "ko-KR", koreanImagePrompt,
+                    GeminiLivePermissionGateActivity.launch(launchContext, "ko-KR", koreanImagePrompt,
                         initialImagePath = imagePath, initialPrompt = imagePath?.let { koreanImagePrompt }, useGpt = true)
                 }
                 return@runCatching
@@ -456,10 +518,13 @@ class MoyoungW620Manager private constructor(context: Context) {
                 }
             } else {
                 // Respect Android microphone permissions and background-start restrictions.
-                GeminiLivePermissionGateActivity.launch(appContext, "ko-KR", koreanImagePrompt,
+                GeminiLivePermissionGateActivity.launch(launchContext, "ko-KR", koreanImagePrompt,
                     initialImagePath = imagePath, initialPrompt = imagePath?.let { koreanImagePrompt })
             }
-        }.onFailure { Log.w(TAG, "MoYoung Gemini Live start failed", it) }
+        }.onFailure {
+            toast("BV300 AI 세션을 시작하지 못했습니다. 앱 화면에서 다시 시도하세요.")
+            Log.w(TAG, "MoYoung Live start failed", it)
+        }
     }
 
     private fun onConnected(activeConnection: CRPBleConnection) {

@@ -182,7 +182,7 @@ class GeminiLiveClient(
         session.language = language.ifBlank { "en" }
         session.imagePrompt = imagePrompt
         session.systemPrompt = if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) {
-            Bv300AiSettings.prompt(appContext)
+            Bv300AiSettings.livePrompt(appContext)
         } else ProSubscriptionAiPrefs.getSystemPrompt(appContext)
         setState(GeminiLiveState.REQUESTING_TOKEN, "Requesting secure Live session")
         Log.i(TAG, "Live start requested language=$language prompt_chars=${imagePrompt.length}")
@@ -343,16 +343,22 @@ class GeminiLiveClient(
                 socket?.send(GeminiLiveProtocol.buildClientImageTurn(GeminiLiveProtocol.IMAGE_MIME_TYPE, jpegBytes, text)) == true
             }
             Log.i(TAG, "Live image question sent as one client turn=$accepted")
-            if (accepted) imageTurns.onSingleTurnSent() else sendTextTurn(text)
+            if (accepted) imageTurns.onSingleTurnSent() else if (allowImageTextFallback()) sendTextTurn(text)
             return accepted
         }
         val queued = sendVideoFrame(jpegBytes)
         text ?: return queued
         if (queued) delay(IMAGE_INGEST_WAIT_MS)
         Log.i(TAG, "Live image question: text turn after frameQueued=$queued")
-        sendTextTurn(text)
+        if (queued || allowImageTextFallback()) sendTextTurn(text)
         return queued
     }
+
+    private fun allowImageTextFallback() = Bv300ConversationPolicy.allowTextFallback(
+        DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620,
+    )
+
+    fun bv300PlaybackRouteLabel(): String = audio.bv300PlaybackRouteLabel()
 
     /** Sends one JPEG frame through the current realtimeInput.video field. */
     fun sendVideoFrame(jpegBytes: ByteArray): Boolean = queueImage(jpegBytes) {

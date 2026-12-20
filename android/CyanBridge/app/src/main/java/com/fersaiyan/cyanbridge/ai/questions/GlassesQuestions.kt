@@ -291,6 +291,10 @@ internal class GlassesQuestions private constructor(context: Context) : Question
 
     /** The dashboard's Test voice button (also the MemoMind and Mentra buttons while the screen exists). */
     fun startVoiceQuestionFromUi() {
+        if (selectedProfile().deviceClass == DeviceClass.MOYOUNG_W620) {
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).startVoiceFromUi(context)
+            return
+        }
         if (host?.showAssistantSetupIfNeeded(AssistantTestKind.VOICE) == true) {
             announceSetupIssue(AssistantTestKind.VOICE, offerPro = false)
             return
@@ -313,6 +317,10 @@ internal class GlassesQuestions private constructor(context: Context) : Question
 
     /** The dashboard's Test image button. */
     fun startImageQuestionFromUi() {
+        if (selectedProfile().deviceClass == DeviceClass.MOYOUNG_W620) {
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).takeAiPhotoFromUi()
+            return
+        }
         if (host?.showAssistantSetupIfNeeded(AssistantTestKind.IMAGE) == true) {
             announceSetupIssue(AssistantTestKind.IMAGE, offerPro = false)
             return
@@ -455,7 +463,11 @@ internal class GlassesQuestions private constructor(context: Context) : Question
     }
 
     /** The dashboard's Start Gemini Live button (also offered where no local model runs). */
-    fun startLiveNow() = live.startNow()
+    fun startLiveNow() {
+        if (selectedProfile().deviceClass == DeviceClass.MOYOUNG_W620) {
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).startVoiceFromUi(context)
+        } else live.startNow()
+    }
 
     /** Debug builds: the glasses' AI photo button as instrumentation fires it. */
     fun debugPhotoButton() {

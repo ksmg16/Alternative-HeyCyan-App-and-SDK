@@ -70,6 +70,7 @@ class GptRealtimeService : Service() {
     private var startTimeout: Job? = null
     private var routeTimeout: Job? = null
     private var pendingPhotos = 0
+    private var outputRouteLastReported = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -87,8 +88,16 @@ class GptRealtimeService : Service() {
         audioScope.launch {
             for (packet in playback) {
                 if (packet.epoch == playEpoch.get() && ready) {
-                    runCatching { audio.play(packet.bytes) {} }
-                        .onFailure { scope.launch { finishSession("GPT 음성 출력 오류") } }
+                    runCatching {
+                        audio.play(packet.bytes) {}
+                        val route = audio.bv300PlaybackRouteLabel()
+                        scope.launch {
+                            if (ready && !finishing && route != outputRouteLastReported) {
+                                outputRouteLastReported = route
+                                manager.notify(ID, notification("GPT 대화 중"))
+                            }
+                        }
+                    }.onFailure { scope.launch { finishSession("GPT 음성 출력 오류") } }
                 }
             }
         }
@@ -125,7 +134,7 @@ class GptRealtimeService : Service() {
             .header("Authorization", "Bearer " + key).build()
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                if (!ws.send(GptRealtimeProtocol.sessionUpdate(Bv300AiSettings.prompt(this@GptRealtimeService)).toString())) {
+                if (!ws.send(GptRealtimeProtocol.sessionUpdate(Bv300AiSettings.livePrompt(this@GptRealtimeService)).toString())) {
                     scope.launch { finishSession("GPT 세션 설정 전송 실패") }
                 }
             }
@@ -256,7 +265,10 @@ class GptRealtimeService : Service() {
             pendingPhotos--
             if (data != null && !finishing) {
                 photos.add(data to prompt.ifBlank { "안경으로 찍은 사진을 한국어로 설명해 주세요." })
+                manager.notify(ID, notification("BV300 안경 사진 수신 완료"))
                 sendNextPhoto()
+            } else if (!finishing) {
+                manager.notify(ID, notification("BV300 사진 검증 실패 · 사진 없이 답변하지 않음"))
             }
         }
     }
@@ -314,8 +326,10 @@ class GptRealtimeService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, ID, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val detailWithRoute = detail + "\n" + audio.bv300PlaybackRouteLabel()
         return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("BV300 · GPT Realtime").setContentText(detail).setContentIntent(open)
+            .setContentTitle("BV300 · GPT Realtime").setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detailWithRoute)).setContentIntent(open)
             .setOngoing(true).setOnlyAlertOnce(true).addAction(0, "종료", stop).build()
     }
 
