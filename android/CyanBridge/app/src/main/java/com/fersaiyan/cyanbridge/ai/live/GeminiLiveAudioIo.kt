@@ -166,7 +166,10 @@ internal class GeminiLiveAudioIo(
         }.getOrNull()
     }
 
+    @Volatile var audioOnly = false
+
     fun inputRoute(): GeminiLiveInput {
+        if (audioOnly) return GeminiLiveInput.PHONE_HEADSET
         val deviceClass = DeviceProfileStore.selectedClass(appContext)
         val route = GeminiLiveInputRoute.select(
             deviceClass,
@@ -317,7 +320,7 @@ internal class GeminiLiveAudioIo(
      */
     @Synchronized
     fun startPhoneInput(keepRunning: () -> Boolean, onPcm: (ByteArray) -> Unit, onError: (String) -> Unit = onCaptureError) {
-        val bv300 = DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
+        val bv300 = !audioOnly && DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
         val preferred = if (bv300) bv300HeadsetInput() else null
         if (bv300 && preferred == null) {
             captureEnabled.set(false)

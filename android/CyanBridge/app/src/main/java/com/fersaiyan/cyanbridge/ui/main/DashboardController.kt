@@ -135,10 +135,29 @@ internal class DashboardController(
         GeminiLiveVisionPreferences.setImageDelaySeconds(activity, seconds)
 
     override fun askVoiceQuestion() {
+        if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(activity) ==
+            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {
+            val glasses = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(activity)
+            if (glasses.isConnected()) {
+                glasses.startVoiceFromUi(activity)
+            } else if (com.fersaiyan.cyanbridge.ai.live.GeminiLiveForegroundService.sessionRunning ||
+                com.fersaiyan.cyanbridge.ai.live.GptRealtimeService.running) {
+                Toast.makeText(activity, "진행 중인 대화를 알림에서 종료한 뒤 다시 시작하세요.", Toast.LENGTH_LONG).show()
+            } else {
+                com.fersaiyan.cyanbridge.ai.live.GeminiLivePermissionGateActivity.launch(
+                    activity, "ko-KR", "음성 전용 대화", audioOnly = true)
+            }
+            return
+        }
         binding.btnTestHijackVoice.performClick()
     }
 
     override fun askImageQuestion() {
+        if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(activity) ==
+            com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620) {
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(activity).takeAiPhotoFromUi(activity)
+            return
+        }
         binding.btnTestHijackImage.performClick()
     }
 

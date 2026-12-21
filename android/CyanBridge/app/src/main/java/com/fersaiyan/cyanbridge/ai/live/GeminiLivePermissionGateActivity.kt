@@ -37,7 +37,7 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
             add(Manifest.permission.POST_NOTIFICATIONS)
             if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this@GeminiLivePermissionGateActivity) ==
                 com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620 &&
-                !intent.getBooleanExtra(EXTRA_USE_GPT, false) &&
+                !intent.getBooleanExtra("bv_audio_only", false) && !intent.getBooleanExtra(EXTRA_USE_GPT, false) &&
                 GeminiLiveVisionPreferences.liveVideoEnabled(this@GeminiLivePermissionGateActivity)) {
                 add(Manifest.permission.NEARBY_WIFI_DEVICES)
             }
@@ -74,8 +74,11 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
                 initialPrompt = initialPrompt,
                 useRelay = intent.getBooleanExtra(EXTRA_USE_RELAY, false),
                 requestBv300Photo = requestPhoto,
+                audioOnly = intent.getBooleanExtra("bv_audio_only", false),
             )
-            GeminiLiveRoute.VISIBLE_PREVIEW -> if (requestPhoto) {
+            GeminiLiveRoute.VISIBLE_PREVIEW -> if (intent.getBooleanExtra("bv_audio_only", false)) {
+                Toast.makeText(this, "음성 대화에는 마이크와 알림 권한이 필요합니다.", Toast.LENGTH_LONG).show()
+            } else if (requestPhoto) {
                 Toast.makeText(this, "BV300 사진 질문에는 마이크와 알림 권한이 필요합니다.", Toast.LENGTH_LONG).show()
             } else startActivity(AppRoute.GEMINI_LIVE.intent(this).apply {
                 putExtra(GeminiLiveDestination.EXTRA_AUTO_START, true)
@@ -108,6 +111,7 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
             useRelay: Boolean = false,
             useGpt: Boolean = false,
             requestBv300Photo: Boolean = false,
+            audioOnly: Boolean = false,
         ) {
             context.startActivity(Intent(context, GeminiLivePermissionGateActivity::class.java).apply {
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -118,6 +122,7 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
                 putExtra(EXTRA_USE_RELAY, useRelay)
                 putExtra(EXTRA_USE_GPT, useGpt)
                 putExtra(EXTRA_REQUEST_BV300_PHOTO, requestBv300Photo)
+                putExtra("bv_audio_only", audioOnly)
             })
         }
     }

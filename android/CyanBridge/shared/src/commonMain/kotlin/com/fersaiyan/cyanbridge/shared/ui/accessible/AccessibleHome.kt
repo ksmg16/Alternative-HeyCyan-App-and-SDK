@@ -1,6 +1,15 @@
 package com.fersaiyan.cyanbridge.shared.ui.accessible
 
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -98,6 +107,7 @@ private fun AccessibleHomeScreen(
 ) {
     val link = glassesLink(state.connectionLabel)
     val known = hasKnownGlasses(state)
+    val bv = state.deviceClassLabel.contains("MoYoung", true) || state.deviceClassLabel.contains("BV300", true)
     val status = statusText(state, link, known)
     // The glasses' audio is paired apart from the app's BLE link; check it while they are connected.
     var audioMissing by remember { mutableStateOf(false) }
@@ -109,8 +119,34 @@ private fun AccessibleHomeScreen(
         }
     }
     val notice = assistantNotice(state.agentLastError)
-    AccessibleScreen(title = stringResource(Res.string.a11y_home_title), onBack = null) {
-        InfoCard(body = status, modifier = Modifier.announceChanges(status), testTag = "a11y_home_status")
+    AccessibleScreen(title = if (bv) "BV300" else stringResource(Res.string.a11y_home_title), onBack = null) {
+        if (bv) {
+            val connected = link == GlassesLink.CONNECTED
+            val heading = when (link) {
+                GlassesLink.CONNECTED -> "안경 연결됨"
+                GlassesLink.CONNECTING -> "안경 연결 중…"
+                GlassesLink.DISCONNECTED -> "안경 연결 끊김"
+            }
+            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF283257), Color(0xFF171929))),
+                RoundedCornerShape(26.dp)).padding(22.dp).announceChanges(heading),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("●  " + heading, color = if (connected) Color(0xFF71F0BE) else Color(0xFFFFCF87), fontSize = 17.sp)
+                if (connected) state.batteryPercent?.takeIf { it in 0..100 && state.showBattery }?.let {
+                    Text("배터리 $it%", color = Color.White, fontSize = 17.sp)
+                }
+                Text(if (connected) "무엇이 궁금하세요?" else "음성 대화", color = Color.White,
+                    fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text(if (connected) "안경으로 보이는 장면을 물어보세요. 장면 설명을 누르면 안경에 촬영을 요청합니다."
+                    else "안경을 연결하기 전에도 휴대폰 또는 연결된 헤드셋으로 Gemini와 대화할 수 있어요. 카메라는 사용하지 않아요.",
+                    color = Color(0xFFDFE3FF), fontSize = 17.sp, lineHeight = 25.sp)
+            }
+            if (link != GlassesLink.CONNECTING) {
+                BigButton(if (connected) "안경으로 Live 대화" else "음성만으로 대화하기 · Gemini",
+                    onClick = { onAction(GlassesDashboardAction.TestVoiceQuestion) }, testTag = "a11y_ask")
+                if (connected) BigButton("지금 보는 장면 설명",
+                    onClick = { onAction(GlassesDashboardAction.TestImageQuestion) }, primary = false, testTag = "a11y_describe")
+            }
+        } else InfoCard(body = status, modifier = Modifier.announceChanges(status), testTag = "a11y_home_status")
         if (link == GlassesLink.DISCONNECTED && state.connectionLabel.startsWith("MoYoung connection failed:", ignoreCase = true)) {
             InfoCard(state.connectionLabel, modifier = Modifier.announceChanges(state.connectionLabel), testTag = "a11y_bv300_connection_error")
         }
@@ -123,19 +159,19 @@ private fun AccessibleHomeScreen(
 
         when (link) {
             GlassesLink.CONNECTED -> {
-                if (state.imageQueryEnabled) {
+                if (!bv && state.imageQueryEnabled) {
                     BigButton(
                         stringResource(Res.string.a11y_action_describe),
                         onClick = { onAction(GlassesDashboardAction.TestImageQuestion) },
                         testTag = "a11y_describe",
                     )
                 }
-                BigButton(
+                if (!bv) BigButton(
                     stringResource(Res.string.a11y_action_ask),
                     onClick = { onAction(GlassesDashboardAction.TestVoiceQuestion) },
                     testTag = "a11y_ask",
                 )
-                if (onStartLive != null) {
+                if (!bv && onStartLive != null) {
                     BigButton(
                         stringResource(Res.string.a11y_action_live),
                         onClick = onStartLive,
@@ -156,13 +192,13 @@ private fun AccessibleHomeScreen(
             GlassesLink.DISCONNECTED -> {
                 if (known) {
                     BigButton(
-                        stringResource(Res.string.a11y_action_reconnect, state.deviceClassLabel),
+                        if (bv) "안경 다시 연결" else stringResource(Res.string.a11y_action_reconnect, state.deviceClassLabel),
                         onClick = { onAction(GlassesDashboardAction.Reconnect) },
                         testTag = "a11y_reconnect",
                     )
                 }
                 BigButton(
-                    stringResource(Res.string.a11y_action_connect),
+                    if (bv) "주변 안경 찾기" else stringResource(Res.string.a11y_action_connect),
                     onClick = { onAction(GlassesDashboardAction.Scan) },
                     primary = !known,
                     testTag = "a11y_connect",
@@ -184,58 +220,58 @@ private fun AccessibleHomeScreen(
             )
         }
 
-        SectionHeading(stringResource(Res.string.a11y_last_answer))
+        SectionHeading(if (bv) "이전 답변" else stringResource(Res.string.a11y_last_answer))
         val last = answers.firstOrNull()
         if (last == null) {
-            InfoCard(stringResource(Res.string.a11y_no_answer_yet), testTag = "a11y_last_answer")
+            InfoCard(if (bv) "아직 저장된 답변이 없습니다." else stringResource(Res.string.a11y_no_answer_yet), testTag = "a11y_last_answer")
         } else {
             InfoCard(answerText(last), testTag = "a11y_last_answer")
             if (onSpeak != null) {
                 BigButton(
-                    stringResource(Res.string.a11y_action_repeat),
+                    if (bv) "다시 듣기" else stringResource(Res.string.a11y_action_repeat),
                     onClick = { onSpeak(spokenText(last.answer)) },
                     primary = false,
                     testTag = "a11y_repeat",
                 )
             }
             BigButton(
-                pluralStringResource(Res.plurals.a11y_action_all_answers, answers.size, answers.size),
+                if (bv) "대화 기록 · ${answers.size}건" else pluralStringResource(Res.plurals.a11y_action_all_answers, answers.size, answers.size),
                 onClick = { onOpen(HomeRoute.ANSWERS) },
                 primary = false,
                 testTag = "a11y_all_answers",
             )
         }
 
-        SectionHeading(stringResource(Res.string.a11y_more))
+        SectionHeading(if (bv) "더 보기" else stringResource(Res.string.a11y_more))
         BigButton(
-            stringResource(Res.string.a11y_action_ai_settings),
+            if (bv) "AI 설정" else stringResource(Res.string.a11y_action_ai_settings),
             onClick = { onAction(GlassesDashboardAction.Navigate(AppDestination.SETTINGS)) },
             primary = false,
             testTag = "a11y_ai_settings",
         )
         if (hasCommands) {
             BigButton(
-                stringResource(Res.string.a11y_action_commands),
+                if (bv) "음성 명령" else stringResource(Res.string.a11y_action_commands),
                 onClick = { onOpen(HomeRoute.COMMANDS) },
                 primary = false,
                 testTag = "a11y_commands",
             )
         }
         BigButton(
-            stringResource(Res.string.a11y_action_help),
+            if (bv) "도움말" else stringResource(Res.string.a11y_action_help),
             onClick = { onOpen(HomeRoute.HELP) },
             primary = false,
             testTag = "a11y_help",
         )
         if (link == GlassesLink.CONNECTED) {
             BigButton(
-                stringResource(Res.string.a11y_action_disconnect),
+                if (bv) "연결 해제" else stringResource(Res.string.a11y_action_disconnect),
                 onClick = { onAction(GlassesDashboardAction.Disconnect) },
                 primary = false,
                 testTag = "a11y_disconnect",
             )
             BigButton(
-                stringResource(Res.string.a11y_action_other_glasses),
+                if (bv) "다른 안경 연결" else stringResource(Res.string.a11y_action_other_glasses),
                 onClick = { onAction(GlassesDashboardAction.Scan) },
                 primary = false,
                 testTag = "a11y_other_glasses",

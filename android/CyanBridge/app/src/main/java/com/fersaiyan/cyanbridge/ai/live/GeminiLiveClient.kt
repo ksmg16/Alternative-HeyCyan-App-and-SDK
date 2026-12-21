@@ -85,6 +85,10 @@ class GeminiLiveClient(
     private var speakerTimeoutJob: Job? = null
     private val http: OkHttpClient = GeminiLiveHttp.client(appContext)
     private val session = GeminiLiveSessionState()
+    internal var audioOnly: Boolean
+        get() = audio.audioOnly
+        set(value) { audio.audioOnly = value }
+
     private val audio = GeminiLiveAudioIo(
         context = appContext,
         scope = scope,
@@ -185,7 +189,7 @@ class GeminiLiveClient(
         // Store for setup to match token's bidiGenerateContentSetup
         session.language = language.ifBlank { "en" }
         session.imagePrompt = imagePrompt
-        session.systemPrompt = if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) {
+        session.systemPrompt = if (audioOnly) "한국어 음성 전용 대화입니다. 카메라에 접근할 수 없으므로 장면을 추측하지 마세요." else if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) {
             Bv300AiSettings.livePrompt(appContext)
         } else ProSubscriptionAiPrefs.getSystemPrompt(appContext)
         setState(GeminiLiveState.REQUESTING_TOKEN, "Requesting secure Live session")
@@ -1171,7 +1175,7 @@ class GeminiLiveClient(
                 }
             }
             GeminiLiveInput.PHONE_HEADSET -> {
-                if (DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) {
+                if (audioOnly || DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) {
                     startPhoneCapture()
                 } else {
                     val attempt = micAttempt.incrementAndGet()

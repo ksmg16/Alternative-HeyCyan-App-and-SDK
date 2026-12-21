@@ -112,6 +112,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                if (sessionStarted && client?.audioOnly == true) {
+                    android.widget.Toast.makeText(this, "안경 사용 전 알림에서 음성 전용 대화를 종료하세요.", android.widget.Toast.LENGTH_LONG).show()
+                    return START_NOT_STICKY
+                }
                 val requestPhoto = intent.getBooleanExtra(EXTRA_REQUEST_BV300_PHOTO, false)
                 if (requestPhoto && sessionStarted && !stopping && isBv300()) {
                     com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.requestAiPhoto()
@@ -135,12 +139,13 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                     }
                     LiveStartDecision.START_SESSION -> Unit
                 }
+                client?.audioOnly = intent.getBooleanExtra("bv_audio_only", false)
                 sessionStarted = true
                 sessionRunning = true
                 val language = intent.getStringExtra(EXTRA_LANGUAGE)?.takeIf { it.isNotBlank() }
                     ?: AppLanguagePreferences.selected(this).languageTag.ifBlank { Locale.getDefault().toLanguageTag() }
                 questionTurns.reset()
-                val opening = GeminiLiveOpeningImage.take()
+                val opening = GeminiLiveOpeningImage.take()?.takeUnless { client?.audioOnly == true }
                 if (opening == null) {
                     questionTurns.offer(turn)
                 } else {
@@ -170,7 +175,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 scheduleAutoStop()
 
                 // LISTENING starts BV300 vision after server setup.
-                if (!isBv300()) visionController?.start()
+                if (!isBv300() && client?.audioOnly != true) visionController?.start()
                 // Reset per-session flags
                 terminalAnnouncementIssued = false
                 isListening = false
@@ -440,12 +445,12 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             // A LISTENING update queued behind the stop (e.g. Gemini's goodbye turn) must not
             // re-open the glasses camera after the session ended.
             if (listening && !stopping) {
-                visionController?.start()
+                if (client?.audioOnly != true) visionController?.start()
                 if (startedAtMs == 0L) {
                     startedAtMs = System.currentTimeMillis()
                     startTicker()
                 }
-                registerHardwareButton()
+                if (client?.audioOnly != true) registerHardwareButton()
             }
             if (state == GeminiLiveState.STOPPED) {
                 // A client-side stop (including free/economy cap) must destroy the service
@@ -479,7 +484,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onUserSpeechActivity(active: Boolean) {
-        visionController?.onSpeechActivity(active)
+        if (client?.audioOnly != true) visionController?.onSpeechActivity(active)
         // The local detector only cancels an existing inactivity timer; it never
         // finalizes a Gemini speech turn (server VAD remains the sole turn authority).
         if (active) serviceScope.launch(Dispatchers.Main) {
@@ -618,7 +623,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
 
     override fun onBv300SetupReady() {
         serviceScope.launch(Dispatchers.Main.immediate) {
-            if (!stopping && client?.canStartBv300Vision() == true) visionController?.start()
+            if (!stopping && client?.audioOnly != true && client?.canStartBv300Vision() == true) visionController?.start()
         }
     }
 
@@ -733,6 +738,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             initialPrompt: String? = null,
             useRelay: Boolean = false,
             requestBv300Photo: Boolean = false,
+            audioOnly: Boolean = false,
         ) {
             val intent = Intent(context, GeminiLiveForegroundService::class.java)
                 .setAction(ACTION_START)
@@ -740,6 +746,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 .putExtra(EXTRA_IMAGE_PROMPT, imagePrompt)
                 .putExtra(EXTRA_USE_RELAY, useRelay)
                 .putExtra(EXTRA_REQUEST_BV300_PHOTO, requestBv300Photo)
+                .putExtra("bv_audio_only", audioOnly)
             if (!initialImagePath.isNullOrBlank()) intent.putExtra(EXTRA_INITIAL_IMAGE_PATH, initialImagePath)
             if (!initialPrompt.isNullOrBlank()) intent.putExtra(EXTRA_INITIAL_PROMPT, initialPrompt)
             runCatching { ContextCompat.startForegroundService(context, intent) }
