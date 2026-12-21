@@ -34,6 +34,8 @@ object Bv300AiSettings {
     fun usesGpt(context: Context): Boolean = runCatching { prefs(context).getBoolean("gpt", false) }.getOrDefault(false)
     fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
     fun engineName(context: Context): String = if (usesGpt(context)) "GPT Realtime" else "Gemini Live"
+    fun selective(context: Context) = runCatching { prefs(context).getBoolean("sceneOnly", true) }.getOrDefault(true)
+    fun city(context: Context) = runCatching { prefs(context).getString("weatherCity", "").orEmpty() }.getOrDefault("")
     fun livePrompt(context: Context): String = Bv300ConversationPolicy.systemPrompt(prompt(context))
     fun prompt(context: Context): String = runCatching { prefs(context).getString("prompt", DEFAULT_PROMPT).orEmpty() }.getOrDefault(DEFAULT_PROMPT).ifBlank { DEFAULT_PROMPT }
 
@@ -49,6 +51,17 @@ object Bv300AiSettings {
         group.addView(gemini); group.addView(gpt)
         group.check(if (usesGpt(activity)) gpt.id else gemini.id)
         panel.addView(group)
+        val selectiveBox = android.widget.CheckBox(activity).apply {
+            text = "Gemini · 장면 질문에만 자동 촬영 요청 (해제하면 기존 방식)"
+            isChecked = selective(activity)
+        }
+        panel.addView(selectiveBox)
+        val cityField = EditText(activity).apply {
+            hint = "기본 날씨 도시 (선택, 예: 서울)"
+            setSingleLine(true)
+            setText(city(activity))
+        }
+        panel.addView(cityField)
         val key = EditText(activity).apply {
             hint = if (apiKey(activity).isBlank()) "OpenAI API 키 입력" else "저장됨 — 변경하려면 입력"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -64,7 +77,7 @@ object Bv300AiSettings {
         }
         panel.addView(promptField)
         panel.addView(TextView(activity).apply {
-            text = "Gemini Live의 영상 방식은 기존 설정에서 라이브 영상 또는 자동 촬영을 선택합니다. 날씨는 도시명을 포함해 질문하세요(무료 Open-Meteo 조회). GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
+            text = "Gemini Live의 영상 방식은 기존 설정에서 라이브 영상 또는 자동 촬영을 선택합니다. 기본 도시를 저장하면 도시명 없이 날씨를 물어볼 수 있습니다(Open-Meteo). 설정은 다음 대화부터 적용됩니다. GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
         })
         panel.addView(Button(activity).apply {
             text = "BV300 연결·응답 진단"
@@ -149,6 +162,8 @@ object Bv300AiSettings {
                 }
                 runCatching {
                     check(prefs(activity).edit().putBoolean("gpt", useGpt).putString("key", stored)
+                        .putBoolean("sceneOnly", selectiveBox.isChecked)
+                        .putString("weatherCity", cityField.text.toString().trim().take(40))
                         .putString("prompt", promptField.text.toString().take(4000)).commit())
                     if (useGpt && GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(activity)
                     if (!useGpt && GptRealtimeService.running) GptRealtimeService.stop(activity)

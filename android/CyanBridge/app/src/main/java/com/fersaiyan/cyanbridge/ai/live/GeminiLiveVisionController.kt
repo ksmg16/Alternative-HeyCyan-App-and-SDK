@@ -99,7 +99,7 @@ class GeminiLiveVisionController(
         when (capabilities.mode) {
             GeminiLiveVisionCapabilities.Mode.LIVE_FRAMES -> startMetaLiveFrames()
             GeminiLiveVisionCapabilities.Mode.OPPORTUNISTIC_STILL -> {
-                onStatus("Glasses vision: fresh stills on eligible speech turns")
+                onStatus(if (client.selectiveScene) "장면 질문 대기 중" else "Glasses vision: fresh stills on eligible speech turns")
             }
             GeminiLiveVisionCapabilities.Mode.MANUAL_STILL -> {
                 onStatus("Glasses vision: manual still images")
@@ -142,7 +142,35 @@ class GeminiLiveVisionController(
         scope.cancel()
     }
 
+    suspend fun requestScene(): String {
+        if (!active || deviceClass != DeviceClass.MOYOUNG_W620 || !client.selectiveScene || client.audioOnly) return "inactive"
+        if (client.remainingVisualInputs() <= 0) return "limit"
+        if (System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
+        if (!captureLock.tryLock()) return "busy"
+        try {
+            val jpeg = if (streamJob != null && !streamFailed) {
+                val frame = latestStreamFrame.getAndSet(null) ?: return "no_frame"
+                try {
+                    if (System.currentTimeMillis() - frame.timestampMs > STREAM_FRAME_MAX_AGE_MS) return "no_frame"
+                    withContext(Dispatchers.Default) { frame.bitmap.toGeminiLiveJpeg() }
+                } finally { frame.bitmap.recycle() }
+            } else {
+                com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).captureLiveStill()
+            }
+            if (!active || jpeg.isEmpty() || !client.sendVideoFrame(jpeg)) return "failed"
+            lastManualImageMs = System.currentTimeMillis()
+            return "sent"
+        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+            return "timeout"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return "failed"
+        } finally { captureLock.unlock() }
+    }
+
     fun onSpeechActivity(speaking: Boolean) {
+        if (deviceClass == DeviceClass.MOYOUNG_W620 && client.selectiveScene) return
         scope.launch {
             if (!active) return@launch
             val changedToSpeaking = speaking && !userSpeaking
@@ -165,6 +193,7 @@ class GeminiLiveVisionController(
                         delay(END_PHOTO_DEBOUNCE_MS)
                         Log.i(TAG, "Speech ended ${END_PHOTO_DEBOUNCE_MS} ms ago; taking the turn's photo (glasses mic)")
                         maybeCaptureAutomaticStill()
+                        if (!captureInProgress.get()) client.releaseAudioAfterVisualContext()
                     }
                 }
                 return@launch

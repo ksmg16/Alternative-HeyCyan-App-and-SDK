@@ -13,4 +13,18 @@ class Bv300ConversationPolicyTest {
         assertFalse(Bv300ConversationPolicy.allowTextFallback(true))
         assertTrue(Bv300ConversationPolicy.allowTextFallback(false))
     }
+
+    @Test fun sceneRequiresLiveVisualModeAndExactRequest() {
+        assertTrue(Bv300ConversationPolicy.shouldCapture("bv300_scene", true, false, true))
+        for (task in listOf("weather:서울", "날씨", "", "bv300_scene please"))
+            assertFalse(Bv300ConversationPolicy.shouldCapture(task, true, false, true))
+        assertFalse(Bv300ConversationPolicy.shouldCapture("bv300_scene", true, true, true))
+        assertFalse(Bv300ConversationPolicy.shouldCapture("bv300_scene", false, false, true))
+        assertFalse(Bv300ConversationPolicy.shouldCapture("bv300_scene", true, false, false))
+    }
+    @Test fun weatherCityIsOptionalAndSelectivePromptIsBounded() {
+        val p = Bv300ConversationPolicy.geminiPrompt("x".repeat(5000), true, "서울")
+        assertTrue(p.length <= 4000 && p.contains("weather:default") && p.contains("bv300_scene"))
+        assertFalse(Bv300ConversationPolicy.geminiPrompt("", false, "").contains("weather:default"))
+    }
 }

@@ -35,6 +35,9 @@ import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 /** How the glasses are, read from the dashboard's English connection label. */
+object Bv300SessionDisplay {
+    var status by mutableStateOf("Gemini Live · 대화 시작 전")
+}
 enum class GlassesLink { CONNECTED, CONNECTING, DISCONNECTED }
 
 fun glassesLink(connectionLabel: String): GlassesLink {
@@ -134,6 +137,7 @@ private fun AccessibleHomeScreen(
                 if (connected) state.batteryPercent?.takeIf { it in 0..100 && state.showBattery }?.let {
                     Text("배터리 $it%", color = Color.White, fontSize = 17.sp)
                 }
+                Text(Bv300SessionDisplay.status, color = Color(0xFFC0DAFF), fontSize = 16.sp)
                 Text(if (connected) "무엇이 궁금하세요?" else "음성 대화", color = Color.White,
                     fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Text(if (connected) "안경으로 보이는 장면을 물어보세요. 장면 설명을 누르면 안경에 촬영을 요청합니다."
@@ -181,7 +185,7 @@ private fun AccessibleHomeScreen(
                 }
                 if (state.showMediaSync && !state.transfer.isVisible) {
                     BigButton(
-                        stringResource(Res.string.a11y_action_import_media),
+                        if (bv) "사진·영상 가져오기" else stringResource(Res.string.a11y_action_import_media),
                         onClick = { onAction(GlassesDashboardAction.StartSync) },
                         primary = false,
                         testTag = "a11y_import_media",

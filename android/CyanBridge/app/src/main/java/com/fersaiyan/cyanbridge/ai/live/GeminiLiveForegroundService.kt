@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import com.fersaiyan.cyanbridge.shared.ui.accessible.Bv300SessionDisplay
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -140,6 +141,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                     LiveStartDecision.START_SESSION -> Unit
                 }
                 client?.audioOnly = intent.getBooleanExtra("bv_audio_only", false)
+                if (isBv300()) {
+                    client?.selectiveScene = Bv300AiSettings.selective(this)
+                    Bv300SessionDisplay.status = "Gemini Live · 서버 연결 중"
+                }
                 sessionStarted = true
                 sessionRunning = true
                 val language = intent.getStringExtra(EXTRA_LANGUAGE)?.takeIf { it.isNotBlank() }
@@ -239,6 +244,12 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         if (responseIdleJob != null) Log.d(TAG, "Live idle timeout cancelled: $reason")
         responseIdleJob?.cancel()
         responseIdleJob = null
+    }
+
+    private fun showImageBudget() {
+        val left = client?.remainingVisualInputs() ?: 0
+        Bv300SessionDisplay.status = if (client?.audioOnly == true) "Gemini · 음성 전용" else
+            "Gemini 연결 · 남은 이미지 ${left}장 · 60초 무입력 시 종료"
     }
 
     private fun scheduleResponseIdleTimeout() {
@@ -342,6 +353,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     private fun stopLive() {
         if (stopping) return
         stopping = true
+        if (isBv300()) Bv300SessionDisplay.status = "Gemini 종료 · 대화를 다시 시작하세요"
         sessionStarted = false
         sessionRunning = false
         idleStopJob?.cancel()
@@ -442,6 +454,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             currentDetail = detail.ifBlank { state.name.lowercase().replaceFirstChar(Char::uppercase) }
             val listening = state == GeminiLiveState.LISTENING
             isListening = listening
+            if (isBv300() && listening && !stopping) showImageBudget()
             // A LISTENING update queued behind the stop (e.g. Gemini's goodbye turn) must not
             // re-open the glasses camera after the session ended.
             if (listening && !stopping) {
@@ -534,6 +547,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         serviceScope.launch(Dispatchers.Main) {
             bv300ReplyTimeout?.cancel()
             finishBv300Reply(interrupted = false)
+            if (isBv300() && !stopping) showImageBudget()
             if (!runPendingEndAction("goodbye spoken")) scheduleResponseIdleTimeout()
         }
     }
@@ -556,8 +570,29 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 }
                 GeminiLiveTools.PHONE_TASK -> {
                     val task = args.optString(GeminiLiveTools.PHONE_TASK_ARG).trim()
+                    if (isBv300() && task == Bv300ConversationPolicy.SCENE) {
+                        val allowed = Bv300ConversationPolicy.shouldCapture(task, sessionClient.selectiveScene,
+                            sessionClient.audioOnly, !stopping && sessionStarted)
+                        val result = if (allowed) {
+                            cancelResponseIdleTimeout("scene requested")
+                            Bv300SessionDisplay.status = "Gemini · 장면 수신 중"
+                            visionController?.requestScene() ?: "inactive"
+                        } else "inactive"
+                        if (!stopping && client === sessionClient) {
+                            val detail = when (result) {
+                                "sent" -> "새 이미지 전송 · 이미지가 보일 때만 설명하세요."
+                                "limit" -> "이미지 한도 도달 · 대화를 종료하고 다시 시작하세요."
+                                else -> "새 장면 미수신 · 이전 이미지로 답하지 마세요."
+                            }
+                            Bv300SessionDisplay.status = "Gemini · " + detail.substringBefore(" · ")
+                            Bv300LiveDiagnostics.photo("장면 요청 결과 $result")
+                            sessionClient.sendToolResponse(id, name, JSONObject().put("result", result).put("message", detail))
+                        }
+                        return@launch
+                    }
                     if (isBv300() && Bv300Weather.isWeatherTask(task)) {
-                        val result = withContext(Dispatchers.IO) { Bv300Weather.fetch(task) }
+                        val weatherTask = if (task == "weather:default") "weather:" + Bv300AiSettings.city(this@GeminiLiveForegroundService) else task
+                        val result = withContext(Dispatchers.IO) { Bv300Weather.fetch(weatherTask) }
                         if (!stopping && client === sessionClient) sessionClient.sendToolResponse(id, name, result)
                         return@launch
                     }
