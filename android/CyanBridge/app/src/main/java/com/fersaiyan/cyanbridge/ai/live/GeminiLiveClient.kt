@@ -61,6 +61,7 @@ class GeminiLiveClient(
         fun onNetworkChanged(available: Boolean)
         fun onUserSpeechActivity(active: Boolean) = Unit
         fun onTranscription(input: Boolean, text: String) = Unit
+        fun onBv300SetupReady() = Unit
         fun onSetupComplete() = Unit
         fun onBv300AudioStreamEnd() = Unit
         fun onModelOutputStarted() = Unit
@@ -176,6 +177,8 @@ class GeminiLiveClient(
         meteredSessionLimitJob?.cancel()
         meteredSessionLimitJob = null
         session.resetForStart()
+        bv300Session = DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
+        if (bv300Session) Bv300LiveDiagnostics.beginSession()
         clearDelayedAudio()
         speechDetector.reset()
         enableSpeakerGateIfFiltered()
@@ -1069,6 +1072,7 @@ class GeminiLiveClient(
                 Log.i(TAG, "Metered Live five-minute cap armed")
             }
         }
+        if (bv300Session) listener.onBv300SetupReady()
         startCapture()
         synchronized(pcmLock) {
             captureBeforeSetup = false
@@ -1122,7 +1126,11 @@ class GeminiLiveClient(
         }
     }
 
-    private fun startCapture() {
+    @Volatile private var bv300Session = false
+    internal fun canStartBv300Vision(): Boolean = bv300Session && session.active.get() && session.setupComplete.get()
+    private val micAttempt = java.util.concurrent.atomic.AtomicLong()
+
+    private fun startCapture(forceButton: Boolean = false) {
         if (!session.setupComplete.get()) return
         if (!audio.hasRecordPermission()) {
             setState(GeminiLiveState.ERROR, "Microphone permission is required")
@@ -1138,7 +1146,7 @@ class GeminiLiveClient(
             return
         }
         if (externalPcmInput) return
-        when (val input = audio.inputRoute()) {
+        when (val input = if (forceButton) GeminiLiveInput.GLASSES_BLE_MIC else audio.inputRoute()) {
             GeminiLiveInput.VENDOR_PCM -> audio.startMentraInput(::offerMentraPcm)
             GeminiLiveInput.GLASSES_BLE_MIC -> {
                 if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(appContext) in setOf(
@@ -1162,7 +1170,25 @@ class GeminiLiveClient(
                     }
                 }
             }
-            GeminiLiveInput.PHONE_HEADSET -> startPhoneCapture().also { Log.d(TAG, "Live input: $input") }
+            GeminiLiveInput.PHONE_HEADSET -> {
+                if (DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) {
+                    startPhoneCapture()
+                } else {
+                    val attempt = micAttempt.incrementAndGet()
+                    val generation = socketGeneration
+                    startPhoneCapture {
+                        scope.launch(Dispatchers.Main) {
+                            if (attempt != micAttempt.get() || generation != socketGeneration ||
+                                !session.active.get() || !session.setupComplete.get() || audio.captureEnabled.get() ||
+                                !audio.microphoneAvailable || !audio.hasRecordPermission() ||
+                                DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
+                            audio.stopPhoneInput()
+                            Bv300LiveDiagnostics.mic("통화 마이크 실패 · 안경 AI 버튼 음성으로 전환")
+                            startCapture(forceButton = true)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1180,6 +1206,8 @@ class GeminiLiveClient(
      * [startCapture] tries again at setupComplete and reports it then.
      */
     private fun startCaptureBeforeSetup() {
+        // The SDK already buffers the button turn. Don't claim SCO while this turn is in flight.
+        if (!externalPcmInput && DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) return
         if (!session.active.get() || session.setupComplete.get() || !captureBeforeSetup) return
         if (!audio.hasRecordPermission()) return
         if (!externalPcmInput && audio.inputRoute() != GeminiLiveInput.PHONE_HEADSET) return
@@ -1228,6 +1256,7 @@ class GeminiLiveClient(
     }
 
     private fun pauseCapture() {
+        micAttempt.incrementAndGet()
         synchronized(pcmLock) {
             captureBeforeSetup = false
             preSetupAudio.clear()
@@ -1408,6 +1437,7 @@ class GeminiLiveClient(
     private fun sendAudioPacket(bytes: ByteArray) {
         if (sendRealtimeBlob(GeminiLiveProtocol.REALTIME_AUDIO_FIELD, GeminiLiveProtocol.INPUT_AUDIO_MIME_TYPE, bytes)) {
             session.addInputAudioBytes(bytes.size)
+            if (bv300Session && bytes.any { it != 0.toByte() }) Bv300LiveDiagnostics.audioQueued()
         }
     }
 

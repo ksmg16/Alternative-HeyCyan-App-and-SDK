@@ -11,6 +11,18 @@ internal object Bv300LiveDiagnostics {
     @Volatile private var image = "사진 요청 전"
     @Volatile private var video = "라이브 영상 연결 전"
     @Volatile private var turn = "응답 대기"
+    @Volatile private var sentAudio = false
+    fun beginSession() {
+        provider = "Gemini 연결 요청 중"
+        setup = "인증 토큰 대기"
+        search = "검색 설정 확인 전"
+        microphone = "안경 입력 대기"
+        image = "사진 요청 전"
+        video = "영상 연결 전"
+        turn = "응답 대기"
+        sentAudio = false
+    }
+    fun audioQueued() { sentAudio = true }
     fun provider(model: String, proxy: Boolean) {
         val safe = model.take(100).replace(Regex("[^A-Za-z0-9_./-]"), "?")
         provider = if (proxy) "Gemini Live · 릴레이 요청 모델: $safe" else "Gemini Live · 직접 요청 모델: $safe"
@@ -37,7 +49,7 @@ internal object Bv300LiveDiagnostics {
     fun video(value: String) { video = value }
     fun photo(value: String) { image = value }
     fun response(value: String) { turn = value }
-    fun sessionError() { setup = "AI 서버 연결/세션 오류" }
-    fun summary(): String = listOf(provider, setup, search, microphone, image, video, turn).joinToString("\n")
+    fun sessionError() { turn = "오류로 종료 · 마지막 연결 단계 확인" }
+    fun summary(): String = listOf(provider, setup, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, turn).joinToString("\n")
 }
 

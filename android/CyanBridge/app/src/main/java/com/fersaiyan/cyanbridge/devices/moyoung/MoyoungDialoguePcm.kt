@@ -78,6 +78,10 @@ internal class MoyoungDialoguePcm(private val clockMs: () -> Long) {
         clearPending()
     }
 
+    // A button turn may start before the socket opens, and finish before the mic attaches.
+    @Synchronized fun needsButtonInput(): Boolean =
+        (active || pendingEnd || pending.isNotEmpty()) && (sink != null || !expired())
+
     @Synchronized fun hasAudio(): Boolean = heard
 
     private fun expired(): Boolean = clockMs() - startedAt > MAX_PENDING_MS

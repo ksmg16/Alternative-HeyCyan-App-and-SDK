@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MoyoungDialoguePcmTest {
+    @Test fun preserveButtonChoiceUntilBufferedQuestionIsDelivered() {
+        var time = 1L
+        val mic = MoyoungDialoguePcm { time }
+        mic.begin(true)
+        assertTrue(mic.needsButtonInput())
+        mic.offer(byteArrayOf(3, 4))
+        mic.finish(false)
+        assertTrue(mic.needsButtonInput())
+        val owner = Any()
+        val events = mutableListOf<Int>()
+        mic.attachWithEnd(owner, { if (it[0].toInt() != 0) events.add(it[0].toInt()) }, { events.add(-1) })
+        assertEquals(listOf(3, -1), events)
+        assertFalse(mic.needsButtonInput())
+        mic.detach(owner)
+        mic.begin(true)
+        mic.finish(true)
+        assertFalse(mic.needsButtonInput())
+        mic.begin(true)
+        time += 20_000
+        assertFalse(mic.needsButtonInput())
+    }
     @Test fun `only explicit allowed dialogue sends audio in original order`() {
         val mic = MoyoungDialoguePcm { 0L }
         val received = mutableListOf<ByteArray>()

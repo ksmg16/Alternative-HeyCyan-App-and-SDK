@@ -113,6 +113,7 @@ class MoyoungW620Manager private constructor(context: Context) {
     private val dialoguePcm = MoyoungDialoguePcm { SystemClock.elapsedRealtime() }
     private val dialogueGeneration = java.util.concurrent.atomic.AtomicLong()
     private val replyFlow = MoyoungReplyFlow()
+    internal fun needsButtonInput(): Boolean = dialoguePcm.needsButtonInput()
     fun hasDialogueAudio(): Boolean = dialoguePcm.hasAudio()
     fun clearDialogueAudio() = dialoguePcm.reset()
     private fun hasMicPermission() = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

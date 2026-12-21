@@ -9,6 +9,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GeminiLiveInputRouteTest {
+    @Test fun buttonTurnWinsOverConnectedHeadset() {
+        assertEquals(GeminiLiveInput.GLASSES_BLE_MIC, GeminiLiveInputRoute.select(
+            DeviceClass.MOYOUNG_W620, 3, vendorPcm = false,
+            bv300HandsFreeAvailable = true, bv300ButtonTurn = true))
+    }
     @Test
     fun `EyeVue still modes use the BLE mic and live video keeps SCO`() {
         assertEquals(GeminiLiveInput.PHONE_HEADSET, GeminiLiveInputRoute.select(DeviceClass.EYEVUE, 0, vendorPcm = false))

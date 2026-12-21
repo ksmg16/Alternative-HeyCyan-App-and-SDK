@@ -169,8 +169,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 wakeLock.acquire(MAX_WORK_DURATION_MS)
                 scheduleAutoStop()
 
-                // Vision + client start
-                visionController?.start()
+                // LISTENING starts BV300 vision after server setup.
+                if (!isBv300()) visionController?.start()
                 // Reset per-session flags
                 terminalAnnouncementIssued = false
                 isListening = false
@@ -613,6 +613,12 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             Log.d(TAG, "${if (input) "User" else "Gemini"} transcription chars=${text.length}")
             // Debug builds only: the words, to check answers against the photos during tests.
             if (com.fersaiyan.cyanbridge.BuildConfig.DEBUG) Log.d(TAG, "${if (input) "User" else "Gemini"} text: $text")
+        }
+    }
+
+    override fun onBv300SetupReady() {
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            if (!stopping && client?.canStartBv300Vision() == true) visionController?.start()
         }
     }
 

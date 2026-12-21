@@ -174,6 +174,8 @@ internal class GeminiLiveAudioIo(
             vendorPcm = usesVendorPcmInput(),
             override = liveMicOverride(),
             bv300HandsFreeAvailable = bv300HeadsetInput() != null,
+            bv300ButtonTurn = deviceClass == DeviceClass.MOYOUNG_W620 &&
+                com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.needsButtonInput() == true,
         )
         val connected = when (deviceClass) {
             DeviceClass.EYEVUE -> EyevueManager.instanceOrNull()?.isConnected() == true
@@ -378,7 +380,8 @@ internal class GeminiLiveAudioIo(
                 }
                 while (keepRunning() && captureEnabled.get()) {
                     val count = newRecorder.read(buffer, 0, buffer.size, blocking = true)
-                    if (bv300 && newRecorder.routedDevice?.id != preferred?.id) {
+                    if (!keepRunning() || !captureEnabled.get()) break
+                    if (bv300 && (count < 0 || newRecorder.isSilenced || newRecorder.routedDevice?.id != preferred?.id)) {
                         captureEnabled.set(false)
                         Bv300LiveDiagnostics.mic("BV300 통화 마이크 연결 끊김 · 음성 전송 중지")
                         onError("BV300 안경 통화 마이크 연결이 끊겼습니다.")

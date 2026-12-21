@@ -160,7 +160,7 @@ private class AndroidGeminiLiveSession(
             settings = ImageQuestionPreferences.get(context),
             userQuestion = null,
         )
-        visionController.start()
+        if (!isBv300()) visionController.start()
         client.start(language, defaultImageQuestion)
     }
 
@@ -248,6 +248,9 @@ private class AndroidGeminiLiveSession(
         android.util.Log.i(TAG, "Ending Live after end_session: $reason")
         viewModel.stop()
         return true
+    }
+    override fun onBv300SetupReady() = onMain {
+        if (client.canStartBv300Vision()) visionController.start()
     }
     override fun onSetupComplete() = viewModel.onSetupComplete()
 
