@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MoyoungReconnectPolicyTest {
+    @Test fun recoveryWaitsForIdleAndNeverLoopsOnFailedHeadset() {
+        val r = Bv300MicRecovery()
+        assertFalse(r.shouldSwitch(0, true, true, true))
+        assertFalse(r.shouldSwitch(2000, true, true, false))
+        assertFalse(r.shouldSwitch(3000, true, true, true))
+        assertTrue(r.shouldSwitch(5000, true, true, true))
+        assertFalse(r.shouldSwitch(9000, true, true, true))
+        assertFalse(r.shouldSwitch(10000, false, true, true))
+        assertFalse(r.shouldSwitch(11000, true, true, true))
+        assertTrue(r.shouldSwitch(13000, true, true, true))
+    }
+    @Test fun missingHeadsetNeverSwitchesAwayFromButton() {
+        val r = Bv300MicRecovery()
+        repeat(10) { assertFalse(r.shouldSwitch(it * 1000L, true, false, true)) }
+    }
     @Test fun `BV300 prefixed connected is not disconnected in accessibility mode`() {
         assertEquals(GlassesLink.CONNECTED, glassesLink("MoYoung / W620 connected"))
         assertEquals(GlassesLink.CONNECTED, glassesLink("Connected"))

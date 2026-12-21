@@ -153,6 +153,9 @@ internal class GeminiLiveAudioIo(
 
     /** Only the selected BV300's communication input qualifies; never choose another headset
      * or silently send the handset mic as glasses audio. */
+    internal fun hasMatchingBv300Input() = bv300HeadsetInput() != null
+    internal fun refreshBv300Route() { liveAudioRouteConfigured = false }
+
     private fun bv300HeadsetInput(): AudioDeviceInfo? {
         if (DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return null
         val selected = DeviceProfileStore.loadLastSelected(appContext)

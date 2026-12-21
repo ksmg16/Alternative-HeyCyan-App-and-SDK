@@ -1,6 +1,19 @@
 package com.fersaiyan.cyanbridge.devices.moyoung
 
 /** Same-device retries must not disconnect an active SDK GATT or interrupt service discovery. */
+internal class Bv300MicRecovery {
+    private var firstReady: Long? = null
+    private var tried = false
+    fun shouldSwitch(now: Long, connected: Boolean, headset: Boolean, idle: Boolean): Boolean {
+        if (!connected || !headset) { firstReady = null; tried = false; return false }
+        if (tried || !idle) { firstReady = null; return false }
+        val since = firstReady ?: now.also { firstReady = it }
+        if (now - since < 2000L) return false
+        tried = true
+        return true
+    }
+}
+
 internal object MoyoungReconnectPolicy {
     const val ATTEMPT_TIMEOUT_MS = 18_000L
     const val SDK_CLOSE_GRACE_MS = 2_000L

@@ -269,6 +269,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         tickerJob?.cancel()
         tickerJob = serviceScope.launch {
             while (isListening) {
+                if (!stopping && isBv300()) client?.recoverBv300Mic()
                 updateNotification()
                 delay(1000L)
             }

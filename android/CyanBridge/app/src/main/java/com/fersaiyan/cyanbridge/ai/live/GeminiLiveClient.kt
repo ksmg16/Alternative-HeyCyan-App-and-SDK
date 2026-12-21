@@ -1189,6 +1189,16 @@ class GeminiLiveClient(
                                 DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
                             audio.stopPhoneInput()
                             Bv300LiveDiagnostics.mic("통화 마이크 실패 · 안경 AI 버튼 음성으로 전환")
+                            // Android can remove the headset before the BLE link has returned.
+                            val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()
+                            val deadline = android.os.SystemClock.elapsedRealtime() + 12000L
+                            while (manager?.isConnected() != true && android.os.SystemClock.elapsedRealtime() < deadline) {
+                                if (attempt != micAttempt.get() || generation != socketGeneration || !session.active.get()) return@launch
+                                delay(400L)
+                            }
+                            if (attempt != micAttempt.get() || generation != socketGeneration || !session.active.get() ||
+                                !session.setupComplete.get() || audio.captureEnabled.get() || !audio.microphoneAvailable ||
+                                !audio.hasRecordPermission() || DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
                             startCapture(forceButton = true)
                         }
                     }
@@ -1502,6 +1512,26 @@ class GeminiLiveClient(
         connectivity.getNetworkCapabilities(network)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     } == true
+
+    private val recovery = com.fersaiyan.cyanbridge.devices.moyoung.Bv300MicRecovery()
+
+    // Called by the existing foreground ticker only during a live session.
+    internal fun recoverBv300Mic() {
+        if (!bv300Session || audioOnly || externalPcmInput || !canStartBv300Vision() ||
+            session.state != GeminiLiveState.LISTENING || !audio.glassesMicActive ||
+            !audio.captureEnabled.get() || !audio.microphoneAvailable || !audio.hasRecordPermission()) return
+        val glasses = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull() ?: return
+        val idle = !glasses.needsButtonInput() && !session.speechActive.get() &&
+            !session.modelSpeaking.get() && !visualHoldArmed
+        if (!recovery.shouldSwitch(android.os.SystemClock.elapsedRealtime(), glasses.isConnected(),
+                audio.hasMatchingBv300Input(), idle)) return
+        if (audio.inputRoute() != GeminiLiveInput.PHONE_HEADSET || glasses.needsButtonInput()) return
+        Bv300LiveDiagnostics.mic("안경 통화 마이크 복구 시도")
+        audio.stopGlassesMicInput()
+        audio.captureEnabled.set(false)
+        audio.refreshBv300Route()
+        startCapture()
+    }
 
     private fun notifyRouteChange() {
         if (session.active.get() && session.state == GeminiLiveState.LISTENING) {
