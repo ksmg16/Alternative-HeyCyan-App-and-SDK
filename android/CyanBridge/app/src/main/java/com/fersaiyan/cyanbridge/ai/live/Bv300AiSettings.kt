@@ -31,6 +31,8 @@ object Bv300AiSettings {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
+    fun braveEnabled(context: Context) = runCatching { prefs(context).getBoolean("braveEnabled", false) }.getOrDefault(false)
+    fun braveKey(context: Context) = runCatching { prefs(context).getString("braveKey", "").orEmpty() }.getOrDefault("")
     fun usesGpt(context: Context): Boolean = runCatching { prefs(context).getBoolean("gpt", false) }.getOrDefault(false)
     fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
     fun engineName(context: Context): String = if (usesGpt(context)) "GPT Realtime" else "Gemini Live"
@@ -63,7 +65,7 @@ object Bv300AiSettings {
         }
         panel.addView(videoBox)
         panel.addView(TextView(activity).apply {
-            text = "장면 질문만 선택한 경우에 적용됩니다. 영상이 연결되지 않으면 자동 촬영하지 않습니다. 공개 검색어는 Google, 날씨 도시는 Open-Meteo로 전송됩니다. 시황은 지연될 수 있습니다."
+            text = "장면 질문만 선택한 경우에 적용됩니다. 영상이 연결되지 않으면 자동 촬영하지 않습니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 도시는 Open-Meteo로 전송됩니다. 시황은 지연될 수 있습니다."
         })
         val cityField = EditText(activity).apply {
             hint = "기본 날씨 도시 (선택, 예: 서울)"
@@ -71,6 +73,29 @@ object Bv300AiSettings {
             setText(city(activity))
         }
         panel.addView(cityField)
+        val brave = android.widget.CheckBox(activity).apply {
+            text = "Gemini 웹·시황 검색에 Brave API 사용 (선택 · 사용량에 따라 과금)"
+            isChecked = braveEnabled(activity)
+        }
+        panel.addView(brave)
+        val searchKey = EditText(activity).apply {
+            hint = if (braveKey(activity).isBlank()) "Brave Search API 키" else "Brave 키 저장됨 · 변경 시 입력"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled = false
+            setSingleLine(true)
+        }
+        panel.addView(searchKey)
+        panel.addView(Button(activity).apply {
+            text = "Brave 키 삭제 및 기본 검색으로 복귀"
+            setOnClickListener {
+                if (runCatching { prefs(activity).edit().remove("braveKey").putBoolean("braveEnabled", false).commit() }.getOrDefault(false)) {
+                    searchKey.text.clear()
+                    searchKey.hint = "Brave Search API 키"
+                    brave.isChecked = false
+                    Toast.makeText(activity,"Brave 키 삭제 완료",Toast.LENGTH_SHORT).show()
+                } else Toast.makeText(activity,"삭제 실패",Toast.LENGTH_SHORT).show()
+            }
+        })
         val key = EditText(activity).apply {
             hint = if (apiKey(activity).isBlank()) "OpenAI API 키 입력" else "저장됨 — 변경하려면 입력"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -157,12 +182,17 @@ object Bv300AiSettings {
             .setTitle("BV300 AI 엔진 설정")
             .setView(android.widget.ScrollView(activity).apply { addView(panel) })
             .setNegativeButton("취소", null)
-            .setNeutralButton("키 삭제", null)
+            .setNeutralButton("GPT 키 삭제", null)
             .setPositiveButton("저장", null)
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val useGpt = group.checkedRadioButtonId == gpt.id
+                val searchToken = searchKey.text.toString().trim().ifBlank { braveKey(activity) }
+                if ((brave.isChecked && searchToken.isBlank()) || searchToken.any { it.code !in 33..126 } || searchToken.length > 256) {
+                    searchKey.error = "Brave Search API 키를 확인하세요"
+                    return@setOnClickListener
+                }
                 val entered = key.text.toString().trim()
                 val stored = entered.ifBlank { apiKey(activity) }
                 if (useGpt && stored.isBlank()) {
@@ -171,6 +201,7 @@ object Bv300AiSettings {
                 }
                 runCatching {
                     check(prefs(activity).edit().putBoolean("gpt", useGpt).putString("key", stored)
+                        .putBoolean("braveEnabled", brave.isChecked).putString("braveKey", searchToken)
                         .putBoolean("sceneOnly", selectiveBox.isChecked)
                         .putBoolean("sceneVideo", videoBox.isChecked)
                         .putString("weatherCity", cityField.text.toString().trim().take(40))

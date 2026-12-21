@@ -499,6 +499,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onUserSpeechActivity(active: Boolean) {
+        if (isBv300()) Bv300LiveDiagnostics.speech(active)
         if (client?.audioOnly != true) visionController?.onSpeechActivity(active)
         // The local detector only cancels an existing inactivity timer; it never
         // finalizes a Gemini speech turn (server VAD remains the sole turn authority).
@@ -513,6 +514,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             cancelResponseIdleTimeout("Gemini responding")
             if (isBv300()) {
                 bv300ReplyTimeout?.cancel()
+                Bv300LiveDiagnostics.firstReply()
                 Bv300LiveDiagnostics.response("Gemini 서버 음성 응답 수신")
                 bv300ReplyTicket = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.modelReplyStarted()
             }
@@ -553,6 +555,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     private suspend fun lookup(task: String): JSONObject {
         if (lookupBusy) return JSONObject().put("result", "busy")
         lookupBusy = true
+        val lookupAt = android.os.SystemClock.elapsedRealtime()
         val kind = when (task.substringBefore(':').lowercase()) {
             "weather" -> "날씨"
             "market" -> "증시 검색"
@@ -565,10 +568,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             val state = if (result.optString("result") == "success") " 자료 수신" else " 자료 미확인"
             if (!stopping) {
                 Bv300SessionDisplay.status = kind + state
-                Bv300LiveDiagnostics.lookup(kind + state)
+                Bv300LiveDiagnostics.lookup(kind + state + " · " + result.optString("source", result.optString("message")).take(75))
             }
             return result
-        } finally { lookupBusy = false }
+        } finally { Bv300LiveDiagnostics.lookupDuration(android.os.SystemClock.elapsedRealtime() - lookupAt); lookupBusy = false }
     }
 
     override fun onModelTurnComplete() {
@@ -623,7 +626,9 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         val result = if (allowed) {
                             cancelResponseIdleTimeout("scene requested")
                             Bv300SessionDisplay.status = "Gemini · 장면 수신 중"
-                            visionController?.requestScene() ?: "inactive"
+                            val sceneAt = android.os.SystemClock.elapsedRealtime()
+                            try { visionController?.requestScene() ?: "inactive" }
+                            finally { Bv300LiveDiagnostics.sceneDuration(android.os.SystemClock.elapsedRealtime() - sceneAt) }
                         } else "inactive"
                         if (!stopping && client === sessionClient) {
                             val detail = when (result) {

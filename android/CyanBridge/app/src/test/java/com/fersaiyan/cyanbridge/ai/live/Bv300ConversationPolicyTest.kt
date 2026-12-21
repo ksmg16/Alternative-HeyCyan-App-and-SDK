@@ -37,6 +37,12 @@ class Bv300ConversationPolicyTest {
             assertNull(Bv300ConversationPolicy.fallback(q))
         }
     }
+    @Test fun braveRequiresBothOptInAndKey() {
+        assertFalse(Bv300ConversationPolicy.useBrave(false, ""))
+        assertFalse(Bv300ConversationPolicy.useBrave(false, "example"))
+        assertFalse(Bv300ConversationPolicy.useBrave(true, "  "))
+        assertTrue(Bv300ConversationPolicy.useBrave(true, "example"))
+    }
     @Test fun instructionsIncludeSeparateToolRoutes() {
         val prompt = Bv300ConversationPolicy.geminiPrompt("가".repeat(4200), true, "서울")
         assertTrue(prompt.length <= 4000)

@@ -12,7 +12,25 @@ internal object Bv300LiveDiagnostics {
     @Volatile private var video = "라이브 영상 연결 전"
     @Volatile private var turn = "응답 대기"
     @Volatile private var sentAudio = false
+    private var endMs = -1L
+    @Volatile private var replyTiming = "첫 음성 수신 전"
+    @Volatile private var lookupTiming = "검색 전"
+    @Volatile private var sceneTiming = "장면 요청 전"
+    @Synchronized fun speech(speaking: Boolean) {
+        endMs = if (speaking) -1L else android.os.SystemClock.elapsedRealtime()
+        replyTiming = if (speaking) "말씀 듣는 중" else "첫 음성 대기"
+    }
+    @Synchronized fun firstReply() {
+        if (endMs >= 0L) replyTiming = "발화 종료 감지 → 첫 서버 음성 ${android.os.SystemClock.elapsedRealtime() - endMs} ms"
+        endMs = -1L
+    }
+    fun lookupDuration(ms: Long) { lookupTiming = "최근 조회 처리 $ms ms" }
+    fun sceneDuration(ms: Long) { sceneTiming = "최근 장면 처리 $ms ms" }
     fun beginSession() {
+        endMs = -1L
+        replyTiming = "첫 음성 수신 전"
+        lookupTiming = "검색 전"
+        sceneTiming = "장면 요청 전"
         provider = "Gemini 연결 요청 중"
         setup = "인증 토큰 대기"
         search = "검색 설정 확인 전"
@@ -51,6 +69,6 @@ internal object Bv300LiveDiagnostics {
     fun photo(value: String) { image = value }
     fun response(value: String) { turn = value }
     fun sessionError() { turn = "오류로 종료 · 마지막 연결 단계 확인" }
-    fun summary(): String = listOf(provider, setup, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, turn).joinToString("\n")
+    fun summary(): String = listOf(provider, setup, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, turn, replyTiming, lookupTiming, sceneTiming).joinToString("\n")
 }
 
