@@ -78,9 +78,54 @@ class GeminiLiveVisionController(
     private val automaticRefreshIntervalMs: Long?
         get() = GeminiLiveVisionPreferences.automaticRefreshIntervalMs(appContext)
 
+    private var sceneClose: Job? = null
+    @Volatile private var sceneGeneration = 0L
+    private var questionVideo = false
+    fun stopSceneVideo() {
+        if (deviceClass != DeviceClass.MOYOUNG_W620) return
+        sceneGeneration++
+        sceneClose?.cancel()
+        sceneClose = null
+        streamJob?.cancel()
+        streamJob = null
+        streamFailed = false
+        latestStreamFrame.getAndSet(null)?.bitmap?.recycle()
+        Bv300LiveDiagnostics.video("안경 영상 종료 요청")
+    }
+
+    private suspend fun prepareSceneVideo(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && appContext.checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Bv300LiveDiagnostics.video("주변 Wi-Fi 기기 권한 필요")
+            return false
+        }
+        if (streamJob?.isActive != true || streamFailed) {
+            stopSceneVideo()
+            startMoyoungStream()
+        }
+        val ticket = sceneGeneration
+        sceneClose?.cancel()
+        sceneClose = scope.launch {
+            delay(30_000L)
+            if (ticket == sceneGeneration) stopSceneVideo()
+        }
+        repeat(100) {
+            if (!active || streamFailed || ticket != sceneGeneration || streamJob?.isActive != true) return false
+            val frame = latestStreamFrame.get()
+            if (frame != null && System.currentTimeMillis() - frame.timestampMs in 0L..STREAM_FRAME_MAX_AGE_MS.toLong()) return true
+            delay(100L)
+        }
+        Bv300LiveDiagnostics.video("영상 준비 중 · 아직 최신 화면 미수신")
+        return false
+    }
+
     fun start() {
         if (active) return
         active = true
+        if (deviceClass == DeviceClass.MOYOUNG_W620 && client.selectiveScene) {
+            questionVideo = Bv300AiSettings.videoOnQuestion(appContext)
+            onStatus(if (questionVideo) "시각 질문 시 영상 시작" else "시각 질문 시 사진 촬영")
+            return
+        }
         if (deviceClass == DeviceClass.MOYOUNG_W620 &&
             GeminiLiveVisionPreferences.liveVideoEnabled(appContext)
         ) {
@@ -112,6 +157,9 @@ class GeminiLiveVisionController(
 
     fun stop() {
         active = false
+        sceneGeneration++
+        sceneClose?.cancel()
+        sceneClose = null
         userSpeaking = false
         metaFramePendingForSpeechWindow = false
         stillJob?.cancel()
@@ -148,7 +196,8 @@ class GeminiLiveVisionController(
         if (System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
         if (!captureLock.tryLock()) return "busy"
         try {
-            val jpeg = if (streamJob != null && !streamFailed) {
+            if (questionVideo && !prepareSceneVideo()) return "no_frame"
+            val jpeg = if (questionVideo || (streamJob != null && !streamFailed)) {
                 val frame = latestStreamFrame.getAndSet(null) ?: return "no_frame"
                 try {
                     if (System.currentTimeMillis() - frame.timestampMs > STREAM_FRAME_MAX_AGE_MS) return "no_frame"
@@ -271,11 +320,12 @@ class GeminiLiveVisionController(
 
     private fun startMoyoungStream() {
         streamFailed = false
+        val generation = sceneGeneration
         onStatus("BV300 라이브 영상 연결 시작 · 첫 프레임 대기")
         streamJob = scope.launch {
             try {
                 WalkingAidLiveVideoCapture(appContext, featureName = "BV300 Gemini Live").collectMoyoung { frame ->
-                    if (!active) {
+                    if (!active || generation != sceneGeneration) {
                         frame.bitmap.recycle()
                         return@collectMoyoung
                     }
@@ -289,10 +339,11 @@ class GeminiLiveVisionController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                if (generation != sceneGeneration) return@launch
                 streamFailed = true
                 latestStreamFrame.getAndSet(null)?.bitmap?.recycle()
-                Bv300LiveDiagnostics.video("BV300 영상 수신 실패 · 자동 촬영 모드로 전환")
-                if (active) onStatus("BV300 라이브 영상 실패 · 다음 질문부터 자동 촬영 시도")
+                Bv300LiveDiagnostics.video(if (questionVideo) "영상 미수신 · 자동 사진 없음" else "BV300 영상 수신 실패 · 자동 촬영 모드로 전환")
+                if (active) onStatus(if (questionVideo) "영상 미수신" else "BV300 라이브 영상 실패 · 다음 질문부터 자동 촬영 시도")
                 Log.w(TAG, "BV300 live video failed", error)
             }
         }

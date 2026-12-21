@@ -189,8 +189,12 @@ class GeminiLiveClient(
         enableSpeakerGateIfFiltered()
         // Store for setup to match token's bidiGenerateContentSetup
         session.language = language.ifBlank { "en" }
-        session.imagePrompt = imagePrompt
-        session.systemPrompt = if (audioOnly) "한국어 음성 전용 대화입니다. 카메라에 접근할 수 없으므로 장면을 추측하지 마세요." else if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) {
+        session.imagePrompt = if (bv300Session) {
+            val camera = if (audioOnly) "음성 전용. 카메라 없음." else if (selectiveScene) "시각 질문에는 phone_task task=bv300_scene, 카메라 끄기는 bv300_camera_off." else imagePrompt.take(60)
+            val city = if (Bv300AiSettings.city(appContext).isBlank()) "도시가 없으면 물어보세요." else "도시 생략시 weather:default."
+            (camera + city + Bv300ConversationPolicy.LOOKUP).take(400)
+        } else imagePrompt
+        session.systemPrompt = if (audioOnly) "한국어 음성 전용 대화입니다. 카메라에 접근할 수 없으므로 장면을 추측하지 마세요." + session.imagePrompt else if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620) {
             Bv300ConversationPolicy.geminiPrompt(Bv300AiSettings.prompt(appContext), selectiveScene, Bv300AiSettings.city(appContext))
         } else ProSubscriptionAiPrefs.getSystemPrompt(appContext)
         setState(GeminiLiveState.REQUESTING_TOKEN, "Requesting secure Live session")
@@ -201,7 +205,7 @@ class GeminiLiveClient(
         // An external PCM source opens no microphone: ready at once, so PCM offered right after start() is kept.
         if (externalPcmInput) startCaptureBeforeSetup() else scope.launch { startCaptureBeforeSetup() }
         scope.launch {
-            runCatching { requestToken(language, imagePrompt) }
+            runCatching { requestToken(language, session.imagePrompt) }
                 .onSuccess {
                     if (!session.active.get()) return@onSuccess
                     session.tokenConfig = it

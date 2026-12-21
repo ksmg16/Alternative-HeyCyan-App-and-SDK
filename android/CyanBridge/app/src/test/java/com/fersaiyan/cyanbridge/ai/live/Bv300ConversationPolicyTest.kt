@@ -27,4 +27,19 @@ class Bv300ConversationPolicyTest {
         assertTrue(p.length <= 4000 && p.contains("weather:default") && p.contains("bv300_scene"))
         assertFalse(Bv300ConversationPolicy.geminiPrompt("", false, "").contains("weather:default"))
     }
+
+    @Test fun routesPublicQuestionsAndLeavesScenesAndNegationsAlone() {
+        assertEquals("weather:default", Bv300ConversationPolicy.fallback("지금 날씨가 어때?"))
+        assertEquals("weather:세종", Bv300ConversationPolicy.fallback("세종시 날씨 알려줘"))
+        assertEquals("market:코스피 코스닥", Bv300ConversationPolicy.fallback("오늘 주식 시장은 어때"))
+        assertTrue(Bv300ConversationPolicy.fallback("인터넷 검색해 줘 삼일절")!!.startsWith("web:"))
+        for (q in listOf("검색하지 마", "지금 앞에 뭐가 보여?", "그럼 이건?", "목소리 들려?", "다음 주가 언제야")) {
+            assertNull(Bv300ConversationPolicy.fallback(q))
+        }
+    }
+    @Test fun instructionsIncludeSeparateToolRoutes() {
+        val prompt = Bv300ConversationPolicy.geminiPrompt("가".repeat(4200), true, "서울")
+        assertTrue(prompt.length <= 4000)
+        for (t in listOf("bv300_scene","bv300_camera_off","web:","market:","weather:default")) assertTrue(prompt.contains(t))
+    }
 }

@@ -38,7 +38,9 @@ class GeminiLivePermissionGateActivity : AppCompatActivity() {
             if (com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this@GeminiLivePermissionGateActivity) ==
                 com.fersaiyan.cyanbridge.shared.devices.DeviceClass.MOYOUNG_W620 &&
                 !intent.getBooleanExtra("bv_audio_only", false) && !intent.getBooleanExtra(EXTRA_USE_GPT, false) &&
-                GeminiLiveVisionPreferences.liveVideoEnabled(this@GeminiLivePermissionGateActivity)) {
+                (if (Bv300AiSettings.selective(this@GeminiLivePermissionGateActivity))
+                    Bv300AiSettings.videoOnQuestion(this@GeminiLivePermissionGateActivity)
+                 else GeminiLiveVisionPreferences.liveVideoEnabled(this@GeminiLivePermissionGateActivity))) {
                 add(Manifest.permission.NEARBY_WIFI_DEVICES)
             }
         }

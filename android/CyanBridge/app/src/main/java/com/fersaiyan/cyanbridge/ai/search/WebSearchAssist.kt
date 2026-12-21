@@ -237,12 +237,7 @@ object WebSearchAssist {
             }
             val lead = answer.ifBlank { null }?.let { raw ->
                 if (engine != WebSearchEngine.GOOGLE) return@let raw
-                AiOverviewChips.strip(raw).also { stripped ->
-                    // Public result text: shows the chip formats live pages use (debug level only).
-                    Log.d(TAG, "AI Overview lead tail='${raw.trim().takeLast(60)}'")
-                    Log.d(TAG, "AI Overview text='${page.overviewText.replace("\n", " ⏎ ")}'")
-                    if (stripped != raw.trim()) Log.d(TAG, "AI Overview chips stripped raw='${raw.trim().take(600)}' answer='${stripped.take(600)}'")
-                }
+                AiOverviewChips.strip(raw)
             }
             Result(
                 engine = engine,
@@ -260,14 +255,10 @@ object WebSearchAssist {
             ).also {
                 Log.i(
                     TAG,
-                    "engine=$engine query='${query.take(80)}' answer=${it.answer != null} infoBox=${it.infoBox != null} " +
-                        "snippets=${it.snippets.size} failure=${it.failure} ${loadError.orEmpty()} ms=${it.elapsedMs}",
+                    "engine=$engine queryChars=${query.length} answer=${it.answer != null} infoBox=${it.infoBox != null} " +
+                        "snippets=${it.snippets.size} failure=${it.failure} ms=${it.elapsedMs}",
                 )
-                if (it.answer == null && it.infoBox == null) it.snippets.forEach { r -> Log.d(TAG, "result: ${r.take(300)}") }
-                if (!it.foundSomething) {
-                    // What the page showed instead (consent page, layout change, ...).
-                    pageExcerpt(web)?.let { excerpt -> Log.i(TAG, "nothing read; url=${web.url} page='$excerpt'") }
-                }
+
             }
         } finally {
             web.stopLoading()

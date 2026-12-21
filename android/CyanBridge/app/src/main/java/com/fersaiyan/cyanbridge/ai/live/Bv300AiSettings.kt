@@ -34,6 +34,7 @@ object Bv300AiSettings {
     fun usesGpt(context: Context): Boolean = runCatching { prefs(context).getBoolean("gpt", false) }.getOrDefault(false)
     fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
     fun engineName(context: Context): String = if (usesGpt(context)) "GPT Realtime" else "Gemini Live"
+    fun videoOnQuestion(context: Context) = runCatching { prefs(context).getBoolean("sceneVideo", true) }.getOrDefault(true)
     fun selective(context: Context) = runCatching { prefs(context).getBoolean("sceneOnly", true) }.getOrDefault(true)
     fun city(context: Context) = runCatching { prefs(context).getString("weatherCity", "").orEmpty() }.getOrDefault("")
     fun livePrompt(context: Context): String = Bv300ConversationPolicy.systemPrompt(prompt(context))
@@ -56,6 +57,14 @@ object Bv300AiSettings {
             isChecked = selective(activity)
         }
         panel.addView(selectiveBox)
+        val videoBox = android.widget.CheckBox(activity).apply {
+            text = "장면 질문 시 영상 우선 · 30초 후 종료 (해제 시 사진 사용)"
+            isChecked = videoOnQuestion(activity)
+        }
+        panel.addView(videoBox)
+        panel.addView(TextView(activity).apply {
+            text = "장면 질문만 선택한 경우에 적용됩니다. 영상이 연결되지 않으면 자동 촬영하지 않습니다. 공개 검색어는 Google, 날씨 도시는 Open-Meteo로 전송됩니다. 시황은 지연될 수 있습니다."
+        })
         val cityField = EditText(activity).apply {
             hint = "기본 날씨 도시 (선택, 예: 서울)"
             setSingleLine(true)
@@ -77,7 +86,7 @@ object Bv300AiSettings {
         }
         panel.addView(promptField)
         panel.addView(TextView(activity).apply {
-            text = "Gemini Live의 영상 방식은 기존 설정에서 라이브 영상 또는 자동 촬영을 선택합니다. 기본 도시를 저장하면 도시명 없이 날씨를 물어볼 수 있습니다(Open-Meteo). 설정은 다음 대화부터 적용됩니다. GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
+            text = "기본 도시를 저장하면 도시명 없이 날씨를 물어볼 수 있습니다(Open-Meteo). 설정은 다음 대화부터 적용됩니다. GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
         })
         panel.addView(Button(activity).apply {
             text = "BV300 연결·응답 진단"
@@ -163,6 +172,7 @@ object Bv300AiSettings {
                 runCatching {
                     check(prefs(activity).edit().putBoolean("gpt", useGpt).putString("key", stored)
                         .putBoolean("sceneOnly", selectiveBox.isChecked)
+                        .putBoolean("sceneVideo", videoBox.isChecked)
                         .putString("weatherCity", cityField.text.toString().trim().take(40))
                         .putString("prompt", promptField.text.toString().take(4000)).commit())
                     if (useGpt && GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(activity)

@@ -45,6 +45,7 @@ internal object Bv300LiveDiagnostics {
         }
         search = if (declared) "전송 설정에 Google 검색 선언 있음 (실행 미확인)" else "전송 설정에 Google 검색 선언 없음"
     }
+    fun lookup(value: String) { search = value }
     fun mic(value: String) { microphone = value }
     fun video(value: String) { video = value }
     fun photo(value: String) { image = value }

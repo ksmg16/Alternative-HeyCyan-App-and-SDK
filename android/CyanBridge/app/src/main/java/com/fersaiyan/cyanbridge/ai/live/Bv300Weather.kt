@@ -22,11 +22,13 @@ internal object Bv300Weather {
     fun fetch(task: String): JSONObject {
         val city = cityFromTask(task) ?: return error("어느 도시의 날씨인지 다시 물어보세요.")
         return runCatching {
-            val place = city.removeSuffix("특별시").removeSuffix("광역시").removeSuffix("특별자치시")
+            val place = city.removeSuffix("특별시").removeSuffix("광역시").removeSuffix("특별자치시").let { if (it.length >= 3) it.removeSuffix("시") else it }
             val query = URLEncoder.encode(place, "UTF-8")
             val geocode = readJson("https://geocoding-api.open-meteo.com/v1/search?name=$query&count=5&language=ko&format=json")
             val places = geocode.optJSONArray("results") ?: return error("도시를 찾을 수 없습니다. 도시명을 확인하세요.")
-            val first = places.optJSONObject(0) ?: return error("도시를 찾을 수 없습니다. 도시명을 확인하세요.")
+            val first = (0 until places.length()).mapNotNull { places.optJSONObject(it) }
+                .firstOrNull { it.optString("country_code") == "KR" && it.optString("name").startsWith(place) }
+                ?: places.optJSONObject(0) ?: return error("도시를 찾을 수 없습니다. 도시명을 확인하세요.")
             val name = first.getString("name")
             val lat = first.getDouble("latitude")
             val lon = first.getDouble("longitude")
