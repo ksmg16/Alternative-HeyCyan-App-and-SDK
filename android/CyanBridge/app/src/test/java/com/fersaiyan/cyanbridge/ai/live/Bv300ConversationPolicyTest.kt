@@ -48,4 +48,17 @@ class Bv300ConversationPolicyTest {
         assertTrue(prompt.length <= 4000)
         for (t in listOf("bv300_scene","bv300_camera_off","web:","market:","weather:default")) assertTrue(prompt.contains(t))
     }
+
+    @Test fun regression277() {
+        val p = Bv300ConversationPolicy
+        for (q in listOf("앞에 화면이 뭐야?", "지금 앞에 뭐가 보여?", "앞에 있는 게 뭐야", "지금 보이는 화면 읽어줘"))
+            assertTrue(q, p.explicitScene(q))
+        for (q in listOf("주식 수급 설명해줘", "사진 찍지 마", "화면 끄기", "화면 읽지 마", "뭐야", "앞으로 날씨는 어때"))
+            assertFalse(q, p.explicitScene(q))
+        assertEquals("weather:세종시 장군면", p.fallback("세종시 장군면 날씨 어때"))
+        assertEquals("weather:세종시 장군면", p.refine("weather:세종","장군면 날씨"))
+        assertTrue(p.fallback("어제 두산에너빌리티 수급 알려줘")!!.startsWith("market:"))
+        assertTrue(p.refine("market:두산에너빌리티", "어제 두산에너빌리티 수급").contains("어제"))
+        assertNull(p.fallback("물자 수급 설명해줘"))
+    }
 }
