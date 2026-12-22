@@ -146,8 +146,8 @@ android {
         // Meta DAT declares minSdk 29.
         minSdk = 29
         targetSdk = 36
-        versionCode = 59
-        versionName = "2.7.7"
+        versionCode = 60
+        versionName = "2.7.8"
         if (testAbi != null && !testAbi.trim().isEmpty()) {
             ndk.abiFilters.add(testAbi.trim())
         }

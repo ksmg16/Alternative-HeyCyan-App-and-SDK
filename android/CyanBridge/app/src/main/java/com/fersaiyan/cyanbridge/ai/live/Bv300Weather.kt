@@ -14,25 +14,52 @@ internal object Bv300Weather {
     fun cityFromTask(task: String): String? {
         if (!isWeatherTask(task)) return null
         val city = task.substring(PREFIX.length).trim()
-        return city.takeIf { it.length in 2..40 && it.matches(Regex("[\\p{L} .,'-]+")) }
+        return city.takeIf { it.length in 2..40 && it.matches(Regex("[\\p{L}0-9 .,'-]+")) }
     }
 
     private fun error(message: String) = JSONObject().put("result", "unavailable").put("message", message)
 
-    fun fetch(task: String): JSONObject {
+    @Suppress("DEPRECATION")
+    private fun domestic(context: android.content.Context, region: String): JSONObject? {
+        val policy = Bv300ConversationPolicy
+        val key = policy.normalizedRegion(region)
+        if (key in setOf("중구","동구","남구","서구","북구","강서구","고성군","광주"))
+            return error("동명 지역입니다. 시도 또는 시군구를 함께 말씀해 주세요.").put("clarify", true)
+        if (!android.location.Geocoder.isPresent()) return null
+        val matches = android.location.Geocoder(context, java.util.Locale.KOREA)
+            .getFromLocationName("대한민국 " + region, 8).orEmpty().mapNotNull { address ->
+                if (address.countryCode != "KR" || !address.hasLatitude() || !address.hasLongitude()) return@mapNotNull null
+                val label = address.getAddressLine(0)?.removePrefix("대한민국 ") ?: return@mapNotNull null
+                val normalized = policy.normalizedRegion(label)
+                if (!normalized.contains(key) && !normalized.replace("시","").contains(key.replace("시","").ifBlank { key })) return@mapNotNull null
+                val area = listOfNotNull(address.adminArea, address.subAdminArea, address.locality, address.subLocality)
+                    .distinct().joinToString(" ")
+                JSONObject().put("latitude",address.latitude).put("longitude",address.longitude)
+                    .put("name",region).put("admin1",area)
+            }
+        if (matches.map { it.optString("admin1") }.distinct().size > 1)
+            return error("동명 지역입니다. 시도 또는 시군구를 함께 말씀해 주세요.").put("clarify", true)
+        return matches.firstOrNull()
+    }
+
+    fun fetch(task: String, context: android.content.Context? = null): JSONObject {
         val city = cityFromTask(task) ?: return error("어느 도시의 날씨인지 다시 물어보세요.")
         return runCatching {
             val place = city.removeSuffix("특별시").removeSuffix("광역시").removeSuffix("특별자치시").let { if (it.length >= 3) it.removeSuffix("시") else it }
-            val first = if (place.replace(" ", "") in setOf("장군면","세종장군면","세종시장군면","세종특별자치시장군면")) {
-                // Approximate area for the forecast grid, never the user's GPS.
-                JSONObject().put("name","세종시 장군면 일대").put("latitude",36.497).put("longitude",127.206)
-            } else {
-            val query = URLEncoder.encode(place, "UTF-8")
-            val geocode = readJson("https://geocoding-api.open-meteo.com/v1/search?name=$query&count=5&language=ko&format=json")
-            val places = geocode.optJSONArray("results") ?: return error("도시를 찾을 수 없습니다. 도시명을 확인하세요.")
-            (0 until places.length()).mapNotNull { places.optJSONObject(it) }
-                .firstOrNull { it.optString("country_code") == "KR" && it.optString("name").startsWith(place) }
-                ?: places.optJSONObject(0) ?: return error("도시를 찾을 수 없습니다. 도시명을 확인하세요.")
+            val korean = city.any { it in '가'..'힣' }
+            val local = if (context != null && korean) runCatching { domestic(context, city) }.getOrNull() else null
+            if (local != null && local.optBoolean("clarify")) return local
+            val first = local ?: run {
+                val query = URLEncoder.encode(place, "UTF-8")
+                val geocode = readJson("https://geocoding-api.open-meteo.com/v1/search?name=$query&count=10&language=ko&format=json")
+                val places = geocode.optJSONArray("results") ?: return error("지역을 찾을 수 없습니다.")
+                val hits = (0 until places.length()).mapNotNull { places.optJSONObject(it) }.filter {
+                    !korean || (it.optString("country_code") == "KR" &&
+                        Bv300ConversationPolicy.normalizedRegion(it.optString("name")).removeSuffix("시") ==
+                        Bv300ConversationPolicy.normalizedRegion(place).removeSuffix("시"))
+                }
+                if (korean && hits.size > 1) return error("상위 지역을 함께 말씀해 주세요.").put("clarify",true)
+                hits.firstOrNull() ?: return error("지역을 확인할 수 없습니다.")
             }
             val name = first.getString("name")
             val lat = first.getDouble("latitude")

@@ -30,7 +30,7 @@ class Bv300ConversationPolicyTest {
 
     @Test fun routesPublicQuestionsAndLeavesScenesAndNegationsAlone() {
         assertEquals("weather:default", Bv300ConversationPolicy.fallback("지금 날씨가 어때?"))
-        assertEquals("weather:세종", Bv300ConversationPolicy.fallback("세종시 날씨 알려줘"))
+        assertEquals("weather:세종시", Bv300ConversationPolicy.fallback("세종시 날씨 알려줘"))
         assertEquals("market:코스피 코스닥", Bv300ConversationPolicy.fallback("오늘 주식 시장은 어때"))
         assertTrue(Bv300ConversationPolicy.fallback("인터넷 검색해 줘 삼일절")!!.startsWith("web:"))
         for (q in listOf("검색하지 마", "지금 앞에 뭐가 보여?", "그럼 이건?", "목소리 들려?", "다음 주가 언제야")) {
@@ -56,9 +56,22 @@ class Bv300ConversationPolicyTest {
         for (q in listOf("주식 수급 설명해줘", "사진 찍지 마", "화면 끄기", "화면 읽지 마", "뭐야", "앞으로 날씨는 어때"))
             assertFalse(q, p.explicitScene(q))
         assertEquals("weather:세종시 장군면", p.fallback("세종시 장군면 날씨 어때"))
-        assertEquals("weather:세종시 장군면", p.refine("weather:세종","장군면 날씨"))
+        assertEquals("weather:세종시 장군면", p.refine("weather:세종","세종시 장군면 날씨"))
         assertTrue(p.fallback("어제 두산에너빌리티 수급 알려줘")!!.startsWith("market:"))
         assertTrue(p.refine("market:두산에너빌리티", "어제 두산에너빌리티 수급").contains("어제"))
         assertNull(p.fallback("물자 수급 설명해줘"))
+    }
+
+    @Test fun domesticLocationsPreserveDistricts() {
+        val p = Bv300ConversationPolicy
+        for (name in listOf("서울 은평구 진관동","부산 해운대구","대구 달성군","인천 강화군","광주 북구","대전 유성구",
+            "울산 울주군","세종시 장군면","경기도 양평군 용문면","강원도 평창군 대관령면","충북 보은군",
+            "충남 태안군 안면읍","전북 군산시","전남 신안군 흑산면","경북 울릉군 울릉읍","경남 통영시","제주 제주시 애월읍")) {
+            assertEquals("weather:" + name, p.fallback("지금 " + name + " 날씨 어때?"))
+            assertEquals("weather:" + name, p.refine("weather:" + name.substringBefore(" "), name + " 현재 기온"))
+        }
+        assertEquals("세종장군면", p.normalizedRegion("대한민국 세종특별자치시 장군면"))
+        assertEquals("weather:장군면", p.fallback("장군면 날씨"))
+        assertEquals("weather:중구", p.fallback("중구 날씨"))
     }
 }

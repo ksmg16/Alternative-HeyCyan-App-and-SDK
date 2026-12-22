@@ -67,9 +67,9 @@ internal object Bv300Lookup {
         val term = when {
             weather -> {
                 val city = if (value in listOf("default","현재 위치","현재위치","여기","내 위치","")) Bv300AiSettings.city(context) else value
-                if (city.isBlank()) return error("어느 도시인지 물어보세요. 기본 날씨 도시를 저장할 수도 있습니다.")
-                val data = withContext(Dispatchers.IO) { Bv300Weather.fetch("weather:" + city) }
-                if (data.optString("result") == "success") return data
+                if (city.isBlank()) return error("어느 지역인지 물어보세요. 기본 날씨 지역를 저장할 수도 있습니다.")
+                val data = withContext(Dispatchers.IO) { Bv300Weather.fetch("weather:" + city, context) }
+                if (data.optBoolean("clarify") || data.optString("result") == "success") return data
                 "$city 현재 날씨 기온"
             }
             market -> {

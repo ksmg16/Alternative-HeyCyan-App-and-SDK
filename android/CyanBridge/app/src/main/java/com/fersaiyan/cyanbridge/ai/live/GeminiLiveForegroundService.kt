@@ -597,7 +597,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         Bv300SessionDisplay.status = "장면 요청 · $result"
                         current.sendTextTurn(if (result == "sent")
                             "방금 보낸 새 장면만 보고 이전 시각 질문에 답하세요. 도구를 다시 호출하지 마세요."
-                            else "장면 수신 실패($result). 추측하거나 재호출하지 말고 영상 우선 설정을 끄면 사진으로 질문할 수 있다고 안내하세요.")
+                            else "장면 수신 실패($result). wifi_permission이면 주변 기기 권한 필요, stream_failed이면 안경 영상 연결 실패, no_frame이면 새 화면 미수신이라고만 안내하세요. 추측하거나 재호출하지 마세요.")
                         scheduleResponseIdleTimeout()
                     }
                     return@launch
@@ -651,7 +651,9 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         if (!stopping && client === sessionClient) {
                             val detail = when (result) {
                                 "sent" -> "새 이미지 전송 · 이미지가 보일 때만 설명하세요."
-                                "no_frame" -> "영상 미수신 · 현재 장면을 추측하지 말고 설정에서 장면 질문 시 영상 우선을 끄고 다시 시작하면 사진을 쓸 수 있다고 안내하세요."
+                                "wifi_permission" -> "주변 Wi-Fi 기기 권한 필요 · 휴대폰의 앱 권한에서 주변 기기 허용을 안내하세요."
+                                "stream_failed" -> "안경 영상 연결 실패 · 사진 촬영 없이 종료했습니다. 안경 연결 상태를 확인하세요."
+                                "no_frame" -> "18초 동안 안경에서 새 영상이 오지 않았습니다. 현재 장면을 추측하지 마세요."
                                 "limit" -> "이미지 한도 도달 · 대화를 종료하고 다시 시작하세요."
                                 else -> "새 장면 미수신 · 이전 이미지로 답하지 마세요."
                             }

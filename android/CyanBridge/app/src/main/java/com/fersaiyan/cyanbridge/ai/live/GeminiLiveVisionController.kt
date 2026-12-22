@@ -93,29 +93,34 @@ class GeminiLiveVisionController(
         Bv300LiveDiagnostics.video("안경 영상 종료 요청")
     }
 
-    private suspend fun prepareSceneVideo(): Boolean {
+    private suspend fun prepareSceneVideo(): String? {
         if (android.os.Build.VERSION.SDK_INT >= 33 && appContext.checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             Bv300LiveDiagnostics.video("주변 Wi-Fi 기기 권한 필요")
-            return false
+            return "wifi_permission"
         }
         if (streamJob?.isActive != true || streamFailed) {
             stopSceneVideo()
             startMoyoungStream()
         }
         val ticket = sceneGeneration
+        val requestedAt = System.currentTimeMillis()
         sceneClose?.cancel()
         sceneClose = scope.launch {
             delay(30_000L)
             if (ticket == sceneGeneration) stopSceneVideo()
         }
-        repeat(100) {
-            if (!active || streamFailed || ticket != sceneGeneration || streamJob?.isActive != true) return false
+        // Cold RTSP setup may take longer than the former 10 s. Never send a pre-question frame.
+        repeat(180) {
+            if (!active || ticket != sceneGeneration) return "cancelled"
+            if (streamFailed || streamJob?.isActive != true) return "stream_failed"
             val frame = latestStreamFrame.get()
-            if (frame != null && System.currentTimeMillis() - frame.timestampMs in 0L..STREAM_FRAME_MAX_AGE_MS.toLong()) return true
+            if (frame != null && frame.timestampMs >= requestedAt &&
+                System.currentTimeMillis() - frame.timestampMs in 0L..STREAM_FRAME_MAX_AGE_MS.toLong()) return null
             delay(100L)
         }
-        Bv300LiveDiagnostics.video("영상 준비 중 · 아직 최신 화면 미수신")
-        return false
+        Bv300LiveDiagnostics.video("영상 준비 중 · 18초간 새 화면 미수신")
+        stopSceneVideo()
+        return "no_frame"
     }
 
     fun start() {
@@ -193,10 +198,11 @@ class GeminiLiveVisionController(
     suspend fun requestScene(): String {
         if (!active || deviceClass != DeviceClass.MOYOUNG_W620 || !client.selectiveScene || client.audioOnly) return "inactive"
         if (client.remainingVisualInputs() <= 0) return "limit"
-        if (System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
+        if (!questionVideo && System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
         if (!captureLock.tryLock()) return "busy"
         try {
-            if (questionVideo && !prepareSceneVideo()) return "no_frame"
+            if (questionVideo) prepareSceneVideo()?.let { return it }
+            val generation = sceneGeneration
             val jpeg = if (questionVideo || (streamJob != null && !streamFailed)) {
                 val frame = latestStreamFrame.getAndSet(null) ?: return "no_frame"
                 try {
@@ -206,7 +212,7 @@ class GeminiLiveVisionController(
             } else {
                 com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).captureLiveStill()
             }
-            if (!active || jpeg.isEmpty() || !client.sendVideoFrame(jpeg)) return "failed"
+            if (!active || generation != sceneGeneration || jpeg.isEmpty() || !client.sendVideoFrame(jpeg)) return "failed"
             lastManualImageMs = System.currentTimeMillis()
             return "sent"
         } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {

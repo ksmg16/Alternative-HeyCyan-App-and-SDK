@@ -60,15 +60,15 @@ object Bv300AiSettings {
         }
         panel.addView(selectiveBox)
         val videoBox = android.widget.CheckBox(activity).apply {
-            text = "장면 질문 시 영상 우선 · 30초 후 종료 (해제 시 사진 사용)"
+            text = "장면 질문 시 영상 우선 · 새 화면만 분석 (해제 시 사진 사용)"
             isChecked = videoOnQuestion(activity)
         }
         panel.addView(videoBox)
         panel.addView(TextView(activity).apply {
-            text = "장면 질문만 선택한 경우에 적용됩니다. 영상이 연결되지 않으면 자동 촬영하지 않습니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 도시는 Open-Meteo로 전송됩니다. 시황은 지연될 수 있습니다."
+            text = "장면 질문만 선택한 경우에 적용됩니다. 영상이 연결되지 않으면 자동 촬영하지 않습니다. 마지막 장면 요청 후 30초 이내 영상이 종료됩니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 지역은 Android 지오코더 및 Open-Meteo에 전달될 수 있습니다. 시황은 지연될 수 있습니다."
         })
         val cityField = EditText(activity).apply {
-            hint = "기본 날씨 도시 (선택, 예: 서울)"
+            hint = "기본 날씨 지역 (시·군·구, 읍·면·동)"
             setSingleLine(true)
             setText(city(activity))
         }
@@ -111,7 +111,7 @@ object Bv300AiSettings {
         }
         panel.addView(promptField)
         panel.addView(TextView(activity).apply {
-            text = "기본 도시를 저장하면 도시명 없이 날씨를 물어볼 수 있습니다(Open-Meteo). 설정은 다음 대화부터 적용됩니다. GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
+            text = "기본 지역을 저장하면 지역명 없이 날씨를 물어볼 수 있습니다(Open-Meteo). 설정은 다음 대화부터 적용됩니다. GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
         })
         panel.addView(Button(activity).apply {
             text = "BV300 연결·응답 진단"
