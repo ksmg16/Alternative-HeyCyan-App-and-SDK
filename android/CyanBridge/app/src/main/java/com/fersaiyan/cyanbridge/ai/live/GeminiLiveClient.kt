@@ -413,6 +413,14 @@ class GeminiLiveClient(
     fun bv300PlaybackRouteLabel(): String = audio.bv300PlaybackRouteLabel()
 
     /** Sends one JPEG frame through the current realtimeInput.video field. */
+    suspend fun sendSceneFrame(jpegBytes: ByteArray): Boolean {
+        val original = socket ?: return false
+        if (!sendVideoFrame(jpegBytes)) return false
+        Bv300LiveDiagnostics.video("새 화면 전송 대기열 등록")
+        delay(IMAGE_INGEST_WAIT_MS)
+        return session.active.get() && socket === original && session.setupComplete.get()
+    }
+
     fun sendVideoFrame(jpegBytes: ByteArray): Boolean = queueImage(jpegBytes) {
         sendRealtimeBlob(GeminiLiveProtocol.REALTIME_VIDEO_FIELD, GeminiLiveProtocol.IMAGE_MIME_TYPE, jpegBytes)
     }

@@ -322,19 +322,20 @@ class MoyoungW620Manager private constructor(context: Context) {
                             }
                         }
                     }
+                    val connected = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeout(WIFI_CONNECTION_TIMEOUT_MS) { wifiConnectionEvents.first { it } }
+                    }
                     Bv300LiveDiagnostics.video("안경 LIVE Wi-Fi 시작 요청")
                     onStatus("BV300 영상 연결", "안경 LIVE Wi-Fi 응답 대기")
                     active.enableWifi(CRPWifiType.LIVE)
                     ready.await()
+                    Bv300LiveDiagnostics.video("안경 LIVE 모드 승인")
                     check(isSelectedConnection(active)) { "BV300 BLE 연결 끊김" }
                     // The official SDK sample connects Wi-Fi after the mode has settled.
                     delay(5_000L)
-                    val connected = async(start = CoroutineStart.UNDISPATCHED) {
-                        withTimeout(WIFI_CONNECTION_TIMEOUT_MS) { wifiConnectionEvents.first { it } }
-                    }
                     Bv300LiveDiagnostics.video("안경 LIVE 모드 응답 · Wi-Fi 연결 대기")
                     onStatus("BV300 영상 연결", "Android Wi-Fi 연결 대기")
-                    active.connectWifi()
+                    if (!connected.isCompleted) active.connectWifi()
                     connected.await()
                     Bv300LiveDiagnostics.video("안경 Wi-Fi 연결 확인 · RTSP 주소 대기")
                     address.await()
@@ -522,7 +523,9 @@ class MoyoungW620Manager private constructor(context: Context) {
             override fun onLiveUrlChanged(url: String?) {
                 if (connection === activeConnection && liveConnection === activeConnection && !url.isNullOrBlank()) {
                     // Do not store or log a local network address.
-                    liveUrlEvents.tryEmit(url)
+                    val candidate = url.trim()
+                    if (MoyoungLiveUrlPolicy.usable(candidate)) liveUrlEvents.tryEmit(candidate)
+                    else Bv300LiveDiagnostics.video("지원되지 않는 안경 영상 주소 형식")
                 }
             }
         })

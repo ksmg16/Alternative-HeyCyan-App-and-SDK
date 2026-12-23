@@ -68,12 +68,18 @@ internal object Bv300Weather {
             val weather = readJson(
                 "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
                     "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m" +
-                    "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+                    "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code" +
+                    "&hourly=temperature_2m&past_days=1" +
                     "&timezone=auto&forecast_days=1",
             )
             val current = weather.getJSONObject("current")
             val daily = weather.getJSONObject("daily")
-            JSONObject().put("result", "success")
+            val date = java.time.LocalDate.parse(current.getString("time").take(10))
+            val dates = daily.getJSONArray("time")
+            val today = (0 until dates.length()).first { dates.getString(it) == date.toString() }
+            val yesterday = date.minusDays(1).toString()
+            val prev = (0 until dates.length()).firstOrNull { dates.getString(it) == yesterday }
+            val output = JSONObject().put("result", "success")
                 .put("source", "Open-Meteo")
                 .put("location", listOf(name, first.optString("admin1"), first.optString("country")).filter { it.isNotBlank() }.distinct().joinToString(", "))
                 .put("local_time", current.getString("time"))
@@ -83,9 +89,35 @@ internal object Bv300Weather {
                 .put("humidity_percent", finite(current.getDouble("relative_humidity_2m")))
                 .put("weather", weatherDescription(current.getInt("weather_code")))
                 .put("wind_kmh", finite(current.getDouble("wind_speed_10m")))
-                .put("today_max_c", finite(daily.getJSONArray("temperature_2m_max").getDouble(0)))
-                .put("today_min_c", finite(daily.getJSONArray("temperature_2m_min").getDouble(0)))
-                .put("today_rain_probability_percent", finite(daily.getJSONArray("precipitation_probability_max").getDouble(0)))
+                .put("today_max_c", finite(daily.getJSONArray("temperature_2m_max").getDouble(today)))
+                .put("today_min_c", finite(daily.getJSONArray("temperature_2m_min").getDouble(today)))
+                .put("today_rain_probability_percent", finite(daily.getJSONArray("precipitation_probability_max").getDouble(today)))
+            if (prev != null) {
+                val diff = Bv300ConversationPolicy
+                val high = daily.getJSONArray("temperature_2m_max").optDouble(prev)
+                val low = daily.getJSONArray("temperature_2m_min").optDouble(prev)
+                output.put("yesterday_date", yesterday)
+                    .put("guide","어제는 모델 추정, 오늘은 예보. 차이는 오늘에서 어제를 뺀 값. 어제 현재 시각 관측치로 표현하지 마세요.")
+                if (high.isFinite()) output.put("yesterday_max_c",high)
+                    .put("max_delta_c",diff.deltaC(output.getDouble("today_max_c"), high))
+                if (low.isFinite()) output.put("yesterday_min_c",low)
+                    .put("min_delta_c",diff.deltaC(output.getDouble("today_min_c"), low))
+                daily.optJSONArray("weather_code")?.let { codes ->
+                    if (!codes.isNull(prev)) output.put("yesterday_weather",weatherDescription(codes.getInt(prev)))
+                }
+                weather.optJSONObject("hourly")?.let { hourly ->
+                    val times = hourly.optJSONArray("time") ?: return@let
+                    val temps = hourly.optJSONArray("temperature_2m") ?: return@let
+                    val hour = current.getString("time").substring(10,13) + ":00"
+                    fun temp(day: String) = (0 until times.length()).firstOrNull { times.optString(it) == day + hour }
+                        ?.let { temps.optDouble(it) }?.takeIf { it.isFinite() }
+                    val a = temp(date.toString())
+                    val b = temp(yesterday)
+                    if (a != null && b != null) output.put("comparison_hour",hour.drop(1))
+                        .put("today_hour_c",a).put("yesterday_hour_c",b).put("hour_delta_c",diff.deltaC(a,b))
+                }
+            }
+            output
         }.getOrElse { error("현재 날씨 정보를 받아오지 못했습니다. 인터넷 연결을 확인하고 다시 물어보세요.") }
     }
 

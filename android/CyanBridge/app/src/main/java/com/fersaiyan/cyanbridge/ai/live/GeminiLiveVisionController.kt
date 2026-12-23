@@ -195,15 +195,28 @@ class GeminiLiveVisionController(
         scope.cancel()
     }
 
-    suspend fun requestScene(): String {
+    suspend fun requestScene(photo: Boolean = false): String {
         if (!active || deviceClass != DeviceClass.MOYOUNG_W620 || !client.selectiveScene || client.audioOnly) return "inactive"
         if (client.remainingVisualInputs() <= 0) return "limit"
-        if (!questionVideo && System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
+        if ((photo || !questionVideo) && System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
         if (!captureLock.tryLock()) return "busy"
         try {
-            if (questionVideo) prepareSceneVideo()?.let { return it }
+            Bv300LiveDiagnostics.beginView()
+            val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext)
+            if (!manager.isConnected()) {
+                Bv300LiveDiagnostics.video("BLE 미연결")
+                return "ble_off"
+            }
+            if (photo) {
+                val previous = streamJob
+                stopSceneVideo()
+                val ticket = sceneGeneration
+                if (previous != null && kotlinx.coroutines.withTimeoutOrNull(4000L) { previous.join(); true } != true) return "busy"
+                if (!active || ticket != sceneGeneration) return "cancelled"
+                Bv300LiveDiagnostics.video("음성 요청으로 사진 한 장")
+            } else if (questionVideo) prepareSceneVideo()?.let { return it }
             val generation = sceneGeneration
-            val jpeg = if (questionVideo || (streamJob != null && !streamFailed)) {
+            val jpeg = if (!photo && (questionVideo || (streamJob != null && !streamFailed))) {
                 val frame = latestStreamFrame.getAndSet(null) ?: return "no_frame"
                 try {
                     if (System.currentTimeMillis() - frame.timestampMs > STREAM_FRAME_MAX_AGE_MS) return "no_frame"
@@ -212,7 +225,10 @@ class GeminiLiveVisionController(
             } else {
                 com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).captureLiveStill()
             }
-            if (!active || generation != sceneGeneration || jpeg.isEmpty() || !client.sendVideoFrame(jpeg)) return "failed"
+            if (!active || generation != sceneGeneration || jpeg.isEmpty()) return "cancelled"
+            Bv300LiveDiagnostics.video(if (photo || !questionVideo) "안경 사진 수신" else "영상에서 새 화면 추출")
+            if (!client.sendSceneFrame(jpeg)) return "send_failed"
+            if (!active || generation != sceneGeneration) return "cancelled"
             lastManualImageMs = System.currentTimeMillis()
             return "sent"
         } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {

@@ -81,4 +81,16 @@ class Bv300ConversationPolicyTest {
         for (q in listOf("앞에 화면 읽지 마", "카메라 꺼 줘", "날씨 좀 알려줘", "앞에 화면 촬영하지 마"))
             assertFalse(q, Bv300ConversationPolicy.explicitScene(q))
     }
+
+    @Test fun weatherComparisonAndVoicePhoto() {
+        val p = Bv300ConversationPolicy
+        assertEquals("weather:세종시 장군면",p.fallback("세종시 장군면 오늘 날씨, 어제 날씨 대비해서 오늘 날씨가 어때"))
+        assertEquals("weather:서울",p.refine("web:서울 기온", "서울 어제보다 오늘 날씨 어때"))
+        assertEquals("weather:default",p.fallback("어제보다 오늘 더 추워?"))
+        assertEquals(-3.4,p.deltaC(-1.2,2.2),0.001)
+        assertTrue(p.explicitScene("앞에 어떤 화면이 보이냐?"))
+        assertTrue(p.photoRequested("사진으로 확인해 줘"))
+        assertFalse(p.photoRequested("사진으로 확인해 줘 하지 마"))
+        assertFalse(p.photoRequested("앞에 어떤 화면이 보여"))
+    }
 }

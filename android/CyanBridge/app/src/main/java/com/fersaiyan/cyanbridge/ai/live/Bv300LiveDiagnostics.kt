@@ -36,7 +36,7 @@ internal object Bv300LiveDiagnostics {
         search = "검색 설정 확인 전"
         microphone = "안경 입력 대기"
         image = "사진 요청 전"
-        video = "영상 연결 전"
+        synchronized(this) { stages.clear(); video = "영상 연결 전" }
         turn = "응답 대기"
         sentAudio = false
     }
@@ -65,10 +65,17 @@ internal object Bv300LiveDiagnostics {
     }
     fun lookup(value: String) { search = value }
     fun mic(value: String) { microphone = value }
-    fun video(value: String) { video = value }
+    private val stages = ArrayDeque<String>()
+    @Synchronized fun beginView() { stages.clear(); video("시각 요청 수신") }
+    @Synchronized fun video(value: String) {
+        video = value
+        if (stages.lastOrNull() != value) stages.addLast(value)
+        while (stages.size > 12) stages.removeFirst()
+    }
+    @Synchronized private fun viewHistory() = stages.joinToString(" → ")
     fun photo(value: String) { image = value }
     fun response(value: String) { turn = value }
     fun sessionError() { turn = "오류로 종료 · 마지막 연결 단계 확인" }
-    fun summary(): String = listOf(provider, setup, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, turn, replyTiming, lookupTiming, sceneTiming).joinToString("\n")
+    fun summary(): String = listOf(provider, setup, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, viewHistory(), turn, replyTiming, lookupTiming, sceneTiming).joinToString("\n")
 }
 
