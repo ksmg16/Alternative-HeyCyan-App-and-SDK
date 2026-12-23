@@ -354,6 +354,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     private fun stopLive() {
         if (stopping) return
         stopping = true
+        sceneDelay?.cancel()
+        sceneNotice?.cancel()
         if (isBv300()) Bv300SessionDisplay.status = "Gemini 종료 · 대화를 다시 시작하세요"
         sessionStarted = false
         sessionRunning = false
@@ -487,7 +489,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onInterrupted() {
-        serviceScope.launch(Dispatchers.Main) { heardForLookup = ""; lookupHandled = false; lookupEpoch++ }
+        serviceScope.launch(Dispatchers.Main) { sceneDelay?.cancel(); sceneNotice?.cancel(); heardForLookup = ""; lookupHandled = false; lookupEpoch++ }
         serviceScope.launch(Dispatchers.Main) { finishBv300Reply(interrupted = true) }
         currentDetail = "Gemini was interrupted. Listening for you."
         updateNotification()
@@ -505,12 +507,15 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         // finalizes a Gemini speech turn (server VAD remains the sole turn authority).
         if (active) serviceScope.launch(Dispatchers.Main) {
             lookupEpoch++
+            sceneNotice?.cancel()
+            sceneDelay?.cancel()
             cancelResponseIdleTimeout("microphone activity")
         }
     }
 
     override fun onModelOutputStarted() {
         serviceScope.launch(Dispatchers.Main) {
+            sceneNotice?.cancel()
             cancelResponseIdleTimeout("Gemini responding")
             if (isBv300()) {
                 bv300ReplyTimeout?.cancel()
@@ -548,6 +553,76 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         }
     }
 
+    private var sceneDelay: Job? = null
+    private var sceneNotice: Job? = null
+    private var pendingScene: kotlinx.coroutines.CompletableDeferred<String>? = null
+    private var toolJoinedScene = false
+
+    private fun reportScene(result: String) {
+        sceneNotice?.cancel()
+        if (result == "cancelled" || stopping) return
+        val message = when (result) {
+            "sent" -> "화면은 보냈지만 아직 답이 오지 않았습니다."
+            "wifi_permission" -> "휴대폰에서 주변 기기 권한을 허용해 주세요."
+            "stream_failed" -> "안경 영상 연결이 끊겼습니다."
+            "no_frame" -> "안경에서 새 화면을 받지 못했습니다."
+            "limit" -> "이미지 한도에 도달했습니다. 대화를 다시 시작해 주세요."
+            "busy", "recent" -> "이전 장면을 처리 중입니다."
+            else -> "안경 화면을 받지 못했습니다. 안경 연결을 확인해 주세요."
+        }
+        Bv300LiveDiagnostics.photo("장면 요청 결과 $result")
+        sceneNotice = serviceScope.launch(Dispatchers.Main) {
+            delay(if (result == "sent") 8500L else 2500L)
+            if (stopping || !sessionStarted) return@launch
+            Bv300SessionDisplay.status = message
+            Bv300LiveDiagnostics.response(message)
+            announcementTts?.whenReady { engine ->
+                if (!stopping && sessionStarted && sceneNotice?.isActive == true) {
+                    engine.setLanguage(Locale.KOREAN)
+                    engine.useVoiceCommunicationAudio()
+                    engine.speak(message, "bv_scene_" + System.nanoTime())
+                }
+            }
+        }
+    }
+
+    private suspend fun recoverScene() {
+        val live = client ?: return
+        if (stopping || !isListening || !sessionStarted || pendingScene != null ||
+            !live.selectiveScene || live.audioOnly) return
+        val pending = kotlinx.coroutines.CompletableDeferred<String>()
+        pendingScene = pending
+        toolJoinedScene = false
+        val epoch = lookupEpoch
+        cancelResponseIdleTimeout("explicit visual request")
+        Bv300SessionDisplay.status = "장면 요청 · 새 화면 수신 대기"
+        try {
+            val result = visionController?.requestScene() ?: "inactive"
+            pending.complete(result)
+            if (stopping || client !== live || toolJoinedScene || epoch != lookupEpoch) return
+            reportScene(result)
+            if (result == "sent") live.sendTextTurn("방금 받은 새 화면으로 직전 질문에 한국어로 답하세요. 추가 도구를 호출하지 마세요.")
+        } finally {
+            pending.complete("cancelled")
+            pendingScene = null
+            if (!stopping && sessionStarted) scheduleResponseIdleTimeout()
+        }
+    }
+
+    private fun armSceneRecovery() {
+        sceneDelay?.cancel()
+        if (lookupHandled || !Bv300ConversationPolicy.explicitScene(heardForLookup)) return
+        val words = heardForLookup
+        sceneDelay = serviceScope.launch(Dispatchers.Main) {
+            delay(1600L)
+            if (stopping || lookupHandled || words != heardForLookup || !isListening) return@launch
+            if (client?.selectiveScene != true || client?.audioOnly != false) return@launch
+            sceneDelay = null
+            lookupHandled = true
+            recoverScene()
+        }
+    }
+
     private var heardForLookup = ""
     private var lookupHandled = false
     private var lookupEpoch = 0L
@@ -581,6 +656,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             if (isBv300() && !stopping) showImageBudget()
             if (runPendingEndAction("goodbye spoken")) return@launch
             scheduleResponseIdleTimeout()
+            sceneDelay?.cancel()
             val words = heardForLookup
             heardForLookup = ""
             val missed = !lookupHandled
@@ -589,17 +665,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 val current = client ?: return@launch
                 if (isListening && Bv300ConversationPolicy.shouldCapture(Bv300ConversationPolicy.SCENE,
                         current.selectiveScene, current.audioOnly, sessionStarted) && Bv300ConversationPolicy.explicitScene(words)) {
-                    val ticket = lookupEpoch
-                    cancelResponseIdleTimeout("explicit visual follow-up")
-                    val result = visionController?.requestScene() ?: "inactive"
-                    if (ticket == lookupEpoch && !stopping && client === current && isListening) {
-                        Bv300LiveDiagnostics.photo("음성 장면 복구 $result")
-                        Bv300SessionDisplay.status = "장면 요청 · $result"
-                        current.sendTextTurn(if (result == "sent")
-                            "방금 보낸 새 장면만 보고 이전 시각 질문에 답하세요. 도구를 다시 호출하지 마세요."
-                            else "장면 수신 실패($result). wifi_permission이면 주변 기기 권한 필요, stream_failed이면 안경 영상 연결 실패, no_frame이면 새 화면 미수신이라고만 안내하세요. 추측하거나 재호출하지 마세요.")
-                        scheduleResponseIdleTimeout()
-                    }
+                    recoverScene()
                     return@launch
                 }
                 val task = Bv300ConversationPolicy.fallback(words) ?: return@launch
@@ -633,6 +699,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                     val task = args.optString(GeminiLiveTools.PHONE_TASK_ARG).trim()
                     if (isBv300() && task == "bv300_camera_off") {
                         lookupHandled = true
+                        sceneDelay?.cancel()
+                        sceneNotice?.cancel()
                         visionController?.stopSceneVideo()
                         sessionClient.sendToolResponse(id, name, JSONObject().put("result", "video stopped"))
                         return@launch
@@ -645,7 +713,9 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                             cancelResponseIdleTimeout("scene requested")
                             Bv300SessionDisplay.status = "Gemini · 장면 수신 중"
                             val sceneAt = android.os.SystemClock.elapsedRealtime()
-                            try { visionController?.requestScene() ?: "inactive" }
+                            val pending = pendingScene
+                            if (pending != null) toolJoinedScene = true
+                            try { pending?.await() ?: visionController?.requestScene() ?: "inactive" }
                             finally { Bv300LiveDiagnostics.sceneDuration(android.os.SystemClock.elapsedRealtime() - sceneAt) }
                         } else "inactive"
                         if (!stopping && client === sessionClient) {
@@ -658,7 +728,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                                 else -> "새 장면 미수신 · 이전 이미지로 답하지 마세요."
                             }
                             Bv300SessionDisplay.status = "Gemini · " + detail.substringBefore(" · ")
-                            Bv300LiveDiagnostics.photo("장면 요청 결과 $result")
+                            reportScene(result)
+                            scheduleResponseIdleTimeout()
                             sessionClient.sendToolResponse(id, name, JSONObject().put("result", result).put("message", detail))
                         }
                         return@launch
@@ -722,6 +793,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             cancelResponseIdleTimeout("user transcription")
             if (isBv300()) {
                 heardForLookup = (heardForLookup + text).takeLast(200)
+                armSceneRecovery()
                 Bv300LiveDiagnostics.mic("Gemini 서버 음성 인식 결과 수신")
             }
         }

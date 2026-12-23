@@ -46,4 +46,14 @@ class MoyoungReconnectPolicyTest {
         assertNull(MoyoungMediaOutputPolicy.select(listOf(other), "CC", "BV300"))
         assertNull(MoyoungMediaOutputPolicy.select(listOf(glasses, glasses.copy(id = 3, address = "DD")), "CC", "BV300"))
     }
+
+    @Test fun transientSdkReadDoesNotReplaceAReadyConnection() {
+        val p = MoyoungReconnectPolicy
+        assertTrue(p.protectLink("CONNECTED", true, false, 2999))
+        assertFalse(p.protectLink("CONNECTED", true, false, 3000))
+        assertFalse(p.protectLink("DISCONNECTED", true, false, 1))
+        assertFalse(p.protectLink("CONNECTED", false, false, 1))
+        assertTrue(p.recoveryDelay(0) > p.SDK_CLOSE_GRACE_MS)
+        assertTrue(p.recoveryDelay(2) > p.recoveryDelay(1))
+    }
 }

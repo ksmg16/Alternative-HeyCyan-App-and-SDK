@@ -18,6 +18,15 @@ internal object MoyoungReconnectPolicy {
     const val ATTEMPT_TIMEOUT_MS = 18_000L
     const val SDK_CLOSE_GRACE_MS = 2_000L
 
+    fun protectLink(state: String, hasHandle: Boolean, ready: Boolean, missingMs: Long): Boolean =
+        hasHandle && state == "CONNECTED" && (ready || missingMs < 3000L)
+
+    fun recoveryDelay(failures: Int): Long = when (failures) {
+        0 -> SDK_CLOSE_GRACE_MS + 500L
+        1 -> 5000L
+        else -> 15000L
+    }
+
     fun reuse(currentAddress: String?, requestedAddress: String, connecting: Boolean, ready: Boolean): Boolean =
         currentAddress.equals(requestedAddress, ignoreCase = true) && (connecting || ready)
 

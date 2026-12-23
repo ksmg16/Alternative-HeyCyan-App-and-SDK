@@ -74,4 +74,11 @@ class Bv300ConversationPolicyTest {
         assertEquals("weather:장군면", p.fallback("장군면 날씨"))
         assertEquals("weather:중구", p.fallback("중구 날씨"))
     }
+
+    @Test fun spokenScreenRequestsAndPrivacy() {
+        for (q in listOf("앞에 보이는 화면이 뭐야?", "앞에 있는 화면 좀 읽어줘", "지금 앞에 화면에 뭐가 떠 있어", "앞에 보이는 화면이 보여?"))
+            assertTrue(q, Bv300ConversationPolicy.explicitScene(q))
+        for (q in listOf("앞에 화면 읽지 마", "카메라 꺼 줘", "날씨 좀 알려줘", "앞에 화면 촬영하지 마"))
+            assertFalse(q, Bv300ConversationPolicy.explicitScene(q))
+    }
 }

@@ -141,6 +141,9 @@ class MoyoungW620Manager private constructor(context: Context) {
     @Volatile private var device: CRPBleDevice? = null
     @Volatile private var connection: CRPBleConnection? = null
     // The vendor SDK stores one process-wide BluetoothGatt; all connect/close work is serialized on main.
+    private var missingSince = -1L
+    private var readyAt = -1L
+    private var shortDrops = 0
     private var connectEpoch = 0L
     private var cleanupNotBefore = 0L
     private var pendingConnect: Runnable? = null
@@ -167,8 +170,24 @@ class MoyoungW620Manager private constructor(context: Context) {
             return
         }
         val previous = _state.value
+        val ready = isConnected()
+        val now = SystemClock.elapsedRealtime()
+        if (ready || previous.protocolState != "CONNECTED") missingSince = -1L
+        else if (missingSince < 0L) missingSince = now
+        val protectedLink = MoyoungReconnectPolicy.protectLink(previous.protocolState, connection != null,
+            ready, now - missingSince)
         if (MoyoungReconnectPolicy.reuse(previous.deviceAddress, normalizedAddress,
-                previous.protocolState == "CONNECTING", isConnected())) return
+                previous.protocolState == "CONNECTING", protectedLink)) {
+            if (!ready && protectedLink) {
+                val epoch = connectEpoch
+                mainHandler.postDelayed({
+                    if (epoch == connectEpoch && !isConnected() && _state.value.protocolState == "CONNECTED" &&
+                        DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620)
+                        com.fersaiyan.cyanbridge.ui.AutoPairManager.requestConnect(appContext, "bv300_link_recheck")
+                }, 3100L)
+            }
+            return
+        }
 
         cancelConnectWork()
         val epoch = ++connectEpoch
@@ -429,7 +448,7 @@ class MoyoungW620Manager private constructor(context: Context) {
                     CRPBleConnectionStateListener.STATE_CONNECTED -> {
                         attemptTimeout?.let { mainHandler.removeCallbacks(it) }
                         attemptTimeout = null
-                        onConnected(activeConnection)
+                        if (_state.value.protocolState != "CONNECTED") onConnected(activeConnection)
                     }
                     CRPBleConnectionStateListener.STATE_CONNECTING -> {
                         if (_state.value.protocolState != "CONNECTED") {
@@ -437,6 +456,8 @@ class MoyoungW620Manager private constructor(context: Context) {
                         }
                     }
                     else -> {
+                        val wasReady = _state.value.protocolState == "CONNECTED"
+                        val lostAddress = _state.value.deviceAddress
                         // SDK itself closes this GATT asynchronously after the disconnect callback.
                         cancelConnectWork()
                         connection = null
@@ -451,6 +472,18 @@ class MoyoungW620Manager private constructor(context: Context) {
                             protocolState = "DISCONNECTED",
                             batteryPercent = null,
                         )
+                        if (wasReady && lostAddress != null) {
+                            val epoch = connectEpoch
+                            if (SystemClock.elapsedRealtime() - readyAt >= 30000L) shortDrops = 0
+                            val retryMs = MoyoungReconnectPolicy.recoveryDelay(shortDrops++)
+                            Bv300LiveDiagnostics.mic("안경 BLE 끊김 · 재연결 대기")
+                            mainHandler.postDelayed({
+                                if (epoch == connectEpoch && connection == null &&
+                                    DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620 &&
+                                    DeviceProfileStore.loadLastSelected(appContext)?.macAddress.equals(lostAddress, true))
+                                    com.fersaiyan.cyanbridge.ui.AutoPairManager.requestConnect(appContext, "bv300_link_lost")
+                            }, retryMs)
+                        }
                     }
                 }
             }
@@ -699,6 +732,8 @@ class MoyoungW620Manager private constructor(context: Context) {
     }
 
     private fun onConnected(activeConnection: CRPBleConnection) {
+        readyAt = SystemClock.elapsedRealtime()
+        missingSince = -1L
         _state.value = _state.value.copy(
             connectionLabel = "Connected",
             protocolState = "CONNECTED",
