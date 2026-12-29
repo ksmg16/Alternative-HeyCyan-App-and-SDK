@@ -93,7 +93,7 @@ class GeminiLiveClient(
     private val audio = GeminiLiveAudioIo(
         context = appContext,
         scope = scope,
-        onFocusLost = { stop() },
+        onFocusLost = { focusEnded = true; stop() },
         onFocusLostTransiently = { pauseCapture() },
         onFocusGained = { resumeCapture() },
         onRouteChanged = { notifyRouteChange() },
@@ -183,6 +183,7 @@ class GeminiLiveClient(
         meteredSessionLimitJob = null
         session.resetForStart()
         bv300Session = DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
+        audio.phoneConversation = bv300Session && !audioOnly && Bv300AiSettings.phoneConversation(appContext)
         if (bv300Session) Bv300LiveDiagnostics.beginSession()
         clearDelayedAudio()
         speechDetector.reset()
@@ -1291,7 +1292,7 @@ class GeminiLiveClient(
 
     private fun startPhoneCapture(onError: ((String) -> Unit)? = null) {
         // Mute the headset mic while Gemini's reply plays on glasses without working echo cancellation.
-        val gated = audio.headsetEchoGate()
+        val gated = audio.phoneConversation || audio.headsetEchoGate()
         if (gated) {
             // A headset link without echo cancellation: Gemini's own voice is as loud as the user's, so
             // no interruption pass-through, and a longer tail for the link and room delay.
@@ -1547,23 +1548,37 @@ class GeminiLiveClient(
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     } == true
 
+    @Volatile internal var focusEnded = false
+        private set
+
+    internal fun bv300RouteLabel(): String = when {
+        !audio.captureEnabled.get() -> "마이크 준비 중"
+        audio.glassesMicActive -> "버튼 음성 · 연속 듣기 연결 대기"
+        else -> audio.continuousRoute?.let { "$it · 연속 듣기" } ?: "마이크 확인 중"
+    }
+
     private val recovery = com.fersaiyan.cyanbridge.devices.moyoung.Bv300MicRecovery()
 
     // Called by the existing foreground ticker only during a live session.
-    internal fun recoverBv300Mic() {
+    internal fun recoverBv300Mic(afterReply: Boolean = false) {
         if (!bv300Session || audioOnly || externalPcmInput || !canStartBv300Vision() ||
             session.state != GeminiLiveState.LISTENING || !audio.glassesMicActive ||
             !audio.captureEnabled.get() || !audio.microphoneAvailable || !audio.hasRecordPermission()) return
         val glasses = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull() ?: return
         val idle = !glasses.needsButtonInput() && !session.speechActive.get() &&
             !session.modelSpeaking.get() && !visualHoldArmed
-        if (!recovery.shouldSwitch(android.os.SystemClock.elapsedRealtime(), glasses.isConnected(),
-                audio.hasMatchingBv300Input(), idle)) return
+        val ready = audio.hasMatchingBv300Input()
+        val quiet = idle && audio.echoGate.playbackEndsAt() <= android.os.SystemClock.elapsedRealtime()
+        if (afterReply) {
+            if (!quiet || !ready) return
+        } else if (!recovery.shouldSwitch(android.os.SystemClock.elapsedRealtime(),
+                glasses.isConnected() || audio.phoneConversation, ready, quiet)) return
         if (audio.inputRoute() != GeminiLiveInput.PHONE_HEADSET || glasses.needsButtonInput()) return
         Bv300LiveDiagnostics.mic("안경 통화 마이크 복구 시도")
         audio.stopGlassesMicInput()
         audio.captureEnabled.set(false)
         audio.refreshBv300Route()
+        audio.prepareConversationRoute()
         startCapture()
     }
 

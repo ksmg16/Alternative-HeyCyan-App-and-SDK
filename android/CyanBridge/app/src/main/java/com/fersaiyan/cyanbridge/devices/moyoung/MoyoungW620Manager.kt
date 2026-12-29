@@ -144,6 +144,22 @@ class MoyoungW620Manager private constructor(context: Context) {
     private var missingSince = -1L
     private var readyAt = -1L
     private var shortDrops = 0
+    private var recoveryAddress: String? = null
+    private var failedRejoins = 0
+
+    private fun retryLostLink(address: String) {
+        if (!address.equals(recoveryAddress, true)) return
+        val wait = Bv300Continuity.retryDelay(failedRejoins) ?: return
+        failedRejoins++
+        val epoch = connectEpoch
+        mainHandler.postDelayed({
+            if (epoch == connectEpoch && connection == null && address.equals(recoveryAddress, true) &&
+                DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620 &&
+                DeviceProfileStore.loadLastSelected(appContext)?.macAddress.equals(address, true)) {
+                com.fersaiyan.cyanbridge.ui.AutoPairManager.requestConnect(appContext, "bv300_retry_lost")
+            }
+        }, wait)
+    }
     private var connectEpoch = 0L
     private var cleanupNotBefore = 0L
     private var pendingConnect: Runnable? = null
@@ -169,6 +185,7 @@ class MoyoungW620Manager private constructor(context: Context) {
             updateError("BV300 Bluetooth permission required")
             return
         }
+        if (!normalizedAddress.equals(recoveryAddress, true)) recoveryAddress = null
         val previous = _state.value
         val ready = isConnected()
         val now = SystemClock.elapsedRealtime()
@@ -228,6 +245,7 @@ class MoyoungW620Manager private constructor(context: Context) {
                     _state.value.protocolState == "CONNECTING") {
                     closeCurrentLink()
                     updateError("MoYoung connection failed: BLE connection timed out. Tap Reconnect.")
+                    retryLostLink(address)
                 }
             }
             attemptTimeout = timeout
@@ -237,6 +255,7 @@ class MoyoungW620Manager private constructor(context: Context) {
             closeCurrentLink()
             val cause = generateSequence(error) { it.cause?.takeUnless { next -> next === it } }.take(8).last()
             updateError("MoYoung connection failed: ${cause.javaClass.simpleName}")
+            retryLostLink(address)
         }
     }
 
@@ -267,6 +286,7 @@ class MoyoungW620Manager private constructor(context: Context) {
             mainHandler.post { disconnect() }
             return
         }
+        recoveryAddress = null
         ++connectEpoch
         runCatching { connection?.disableWifi() }
         closeCurrentLink()
@@ -473,7 +493,10 @@ class MoyoungW620Manager private constructor(context: Context) {
                             protocolState = "DISCONNECTED",
                             batteryPercent = null,
                         )
+                        if (!wasReady && lostAddress != null) retryLostLink(lostAddress)
                         if (wasReady && lostAddress != null) {
+                            recoveryAddress = lostAddress
+                            failedRejoins = 0
                             val epoch = connectEpoch
                             if (SystemClock.elapsedRealtime() - readyAt >= 30000L) shortDrops = 0
                             val retryMs = MoyoungReconnectPolicy.recoveryDelay(shortDrops++)
@@ -663,6 +686,7 @@ class MoyoungW620Manager private constructor(context: Context) {
 
             override fun onDialogueStop(stopped: Boolean) {
                 if (!isSelectedConnection(activeConnection)) return
+                val wasStreaming = dialoguePcm.isStreaming()
                 dialoguePcm.finish(cancelled = stopped)
                 // AudioCancel belongs to the audio stream. Do not invalidate a separately requested
                 // photo while the SDK is still assembling its BLE image frames.
@@ -671,7 +695,7 @@ class MoyoungW620Manager private constructor(context: Context) {
                 if (stopped && !explicitPhotoPending) replyFlow.cancel()
                 Log.d(TAG, "MoYoung dialogue ended; cancelled=$stopped")
                 val endedGeneration = if (stopped) dialogueGeneration.incrementAndGet() else dialogueGeneration.get()
-                if (stopped && !explicitPhotoPending && !handsFreeMicActive && !liveVideoActive()) mainHandler.post {
+                if (stopped && Bv300Continuity.cancelSession(wasStreaming, explicitPhotoPending, handsFreeMicActive, liveVideoActive())) mainHandler.post {
                     if (endedGeneration == dialogueGeneration.get() && isSelectedConnection(activeConnection) && !handsFreeMicActive && !liveVideoActive()) {
                         if (GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(appContext)
                         if (GptRealtimeService.running) GptRealtimeService.stop(appContext)
@@ -735,6 +759,7 @@ class MoyoungW620Manager private constructor(context: Context) {
     }
 
     private fun onConnected(activeConnection: CRPBleConnection) {
+        recoveryAddress = null
         readyAt = SystemClock.elapsedRealtime()
         missingSince = -1L
         _state.value = _state.value.copy(

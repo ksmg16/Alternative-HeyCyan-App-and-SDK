@@ -153,7 +153,27 @@ internal class GeminiLiveAudioIo(
 
     /** Only the selected BV300's communication input qualifies; never choose another headset
      * or silently send the handset mic as glasses audio. */
-    internal fun hasMatchingBv300Input() = bv300HeadsetInput() != null
+    @Volatile internal var phoneConversation = false
+    @Volatile internal var continuousRoute: String? = null
+
+    // Android can expose the SCO output before it registers the corresponding input.
+    private fun communicationCandidate(): AudioDeviceInfo? {
+        if (android.os.Build.VERSION.SDK_INT < 31 ||
+            DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return null
+        val selected = DeviceProfileStore.loadLastSelected(appContext)
+        return runCatching {
+            audioManager.availableCommunicationDevices.singleOrNull {
+                (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    MoyoungHandsFreePolicy.matches(it.productName.toString(), it.address,
+                        selected?.advertisedName, selected?.macAddress)
+            }
+        }.getOrNull()
+    }
+
+    internal fun hasMatchingBv300Input() = phoneConversation || bv300HeadsetInput() != null || communicationCandidate() != null
+    internal fun prepareConversationRoute() {
+        if (!phoneConversation) communicationCandidate()?.let { configureAudioRoute(it.productName.toString()) }
+    }
     internal fun refreshBv300Route() { liveAudioRouteConfigured = false }
 
     private fun bv300HeadsetInput(): AudioDeviceInfo? {
@@ -179,7 +199,7 @@ internal class GeminiLiveAudioIo(
             GeminiLiveVisionPreferences.imageDelaySeconds(appContext),
             vendorPcm = usesVendorPcmInput(),
             override = liveMicOverride(),
-            bv300HandsFreeAvailable = bv300HeadsetInput() != null,
+            bv300HandsFreeAvailable = deviceClass == DeviceClass.MOYOUNG_W620 && hasMatchingBv300Input(),
             bv300ButtonTurn = deviceClass == DeviceClass.MOYOUNG_W620 &&
                 com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.needsButtonInput() == true,
         )
@@ -324,19 +344,27 @@ internal class GeminiLiveAudioIo(
     @Synchronized
     fun startPhoneInput(keepRunning: () -> Boolean, onPcm: (ByteArray) -> Unit, onError: (String) -> Unit = onCaptureError) {
         val bv300 = !audioOnly && DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
-        val preferred = if (bv300) bv300HeadsetInput() else null
+        val handset = bv300 && phoneConversation
+        if (bv300) prepareConversationRoute()
+        val preferred = when {
+            handset -> audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+            }
+            bv300 -> bv300HeadsetInput()
+            else -> null
+        }
         if (bv300 && preferred == null) {
             captureEnabled.set(false)
             Bv300LiveDiagnostics.mic("BV300 통화 마이크 미연결 · 음성 버튼 경로 필요")
             onError("BV300 통화 마이크가 연결되지 않았습니다.")
             return
         }
-        configureAudioRoute(preferred?.productName?.toString())
-        startPlayback(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+        if (!handset) configureAudioRoute(preferred?.productName?.toString())
+        startPlayback(if (handset) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
         val owner = session
         val newRecorder = try {
             checkNotNull(owner) { "Live audio session is not open" }.openRecorder(
-                source = MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                source = if (handset) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 sampleRateHz = INPUT_SAMPLE_RATE_HZ,
                 bufferBytes = { minBuffer -> maxOf(minBuffer, INPUT_CHUNK_BYTES * 4) },
                 preferredDevice = preferred,
@@ -382,7 +410,8 @@ internal class GeminiLiveAudioIo(
                         return@launch
                     }
                     manager?.handsFreeMicActive = true
-                    Bv300LiveDiagnostics.mic("BV300 안경 통화 마이크 확인 · 연속 듣기")
+                    continuousRoute = if (handset) "휴대폰 마이크" else "안경 통화 마이크"
+                    Bv300LiveDiagnostics.mic("$continuousRoute · 연속 듣기")
                 }
                 val routeGuard = Bv300RouteGuard()
                 while (keepRunning() && captureEnabled.get()) {
@@ -406,6 +435,7 @@ internal class GeminiLiveAudioIo(
                     }
                 }
             } finally {
+                continuousRoute = null
                 manager?.handsFreeMicActive = false
                 if (bv300) owner?.closeRecorder(newRecorder)
             }
@@ -600,7 +630,12 @@ internal class GeminiLiveAudioIo(
     }
 
     private fun openSession(): AudioSessionHandle? {
-        val route = AudioRoutePolicy.forDevice(AudioRoutePreference.COMMUNICATION_BLUETOOTH_PREFERRED, deviceAudio())
+        val route = when {
+            phoneConversation -> AudioRoutePreference.SYSTEM_DEFAULT
+            DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620 ->
+                AudioRoutePreference.COMMUNICATION_BLUETOOTH_PREFERRED
+            else -> AudioRoutePolicy.forDevice(AudioRoutePreference.COMMUNICATION_BLUETOOTH_PREFERRED, deviceAudio())
+        }
         return when (
             val grant = AudioSessionCoordinator.open(appContext, AudioSessionRequest.Conversation(TAG, route), sessionListener)
         ) {

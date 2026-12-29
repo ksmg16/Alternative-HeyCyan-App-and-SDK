@@ -60,6 +60,9 @@ object Bv300AiSettings {
     }
 
     fun videoOnQuestion(context: Context) = runCatching { prefs(context).getBoolean("sceneVideo", true) }.getOrDefault(true)
+    fun phoneConversation(context: Context) = runCatching {
+        prefs(context).getBoolean("bvPhoneConversation", false)
+    }.getOrDefault(false)
     fun selective(context: Context) = runCatching { prefs(context).getBoolean("sceneOnly", true) }.getOrDefault(true)
     fun city(context: Context) = runCatching { prefs(context).getString("weatherCity", "").orEmpty() }.getOrDefault("")
     fun livePrompt(context: Context): String = Bv300ConversationPolicy.systemPrompt(prompt(context))
@@ -77,6 +80,11 @@ object Bv300AiSettings {
         group.addView(gemini); group.addView(gpt)
         group.check(if (usesGpt(activity)) gpt.id else gemini.id)
         panel.addView(group)
+        val phoneMic = android.widget.CheckBox(activity).apply {
+            text = "Gemini · 휴대폰 마이크로 연속 대화 (다음 Live부터 적용, 안경 카메라 유지)"
+            isChecked = phoneConversation(activity)
+        }
+        panel.addView(phoneMic)
         val selectiveBox = android.widget.CheckBox(activity).apply {
             text = "Gemini · 장면 질문에만 자동 촬영 요청 (해제하면 기존 방식)"
             isChecked = selective(activity)
@@ -92,6 +100,7 @@ object Bv300AiSettings {
             isChecked = fallbackStill(activity)
         }
         fun refreshOptions() {
+            phoneMic.isEnabled = !gpt.isChecked
             videoBox.isEnabled = selectiveBox.isChecked && !gpt.isChecked
             recovery.isEnabled = videoBox.isEnabled && videoBox.isChecked
         }
@@ -241,6 +250,7 @@ object Bv300AiSettings {
                 runCatching {
                     check(prefs(activity).edit().putBoolean("gpt", useGpt).putString("key", stored)
                         .putBoolean("braveEnabled", brave.isChecked).putString("braveKey", searchToken)
+                        .putBoolean("bvPhoneConversation", phoneMic.isChecked && !useGpt)
                         .putBoolean("sceneOnly", selectiveBox.isChecked)
                         .putBoolean("sceneVideo", videoBox.isChecked)
                         .putBoolean("sceneFallbackStill", recovery.isChecked && recovery.isEnabled)

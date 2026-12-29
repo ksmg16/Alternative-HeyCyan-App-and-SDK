@@ -82,6 +82,8 @@ internal class MoyoungDialoguePcm(private val clockMs: () -> Long) {
     @Synchronized fun needsButtonInput(): Boolean =
         (active || pendingEnd || pending.isNotEmpty()) && (sink != null || !expired())
 
+    @Synchronized fun isStreaming(): Boolean = active
+
     @Synchronized fun hasAudio(): Boolean = heard
 
     private fun expired(): Boolean = clockMs() - startedAt > MAX_PENDING_MS

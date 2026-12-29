@@ -246,20 +246,23 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         responseIdleJob = null
     }
 
+    private var lastRouteLabel: String? = null
     private fun showImageBudget() {
         val left = client?.remainingVisualInputs() ?: 0
+        lastRouteLabel = client?.bv300RouteLabel()
         Bv300SessionDisplay.status = if (client?.audioOnly == true) "Gemini · 음성 전용" else
-            "Gemini 연결 · 남은 이미지 ${left}장 · 60초 무입력 시 종료"
+            "Gemini 연결 · $lastRouteLabel\n남은 이미지 ${left}장 · 60초 무입력 시 종료"
     }
 
     private fun scheduleResponseIdleTimeout() {
         cancelResponseIdleTimeout("model turn completed")
         if (stopping || !sessionStarted) return
         responseIdleJob = serviceScope.launch {
+            if (isBv300()) client?.awaitReplyAudioDrained(15_000L)
             delay(GeminiLiveSessionPolicy.POST_RESPONSE_IDLE_MS)
             if (!stopping && sessionStarted) {
                 Log.i(TAG, "Closing Live after ${GeminiLiveSessionPolicy.POST_RESPONSE_IDLE_MS / 1_000L} seconds without interaction following Gemini response")
-                stopLive()
+                stopLive("60초 무입력")
             }
         }
         Log.i(TAG, "${GeminiLiveSessionPolicy.POST_RESPONSE_IDLE_MS / 1_000L}-second post-response idle timeout armed")
@@ -269,7 +272,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         tickerJob?.cancel()
         tickerJob = serviceScope.launch {
             while (isListening) {
-                if (!stopping && isBv300()) client?.recoverBv300Mic()
+                if (!stopping && isBv300()) {
+                    client?.recoverBv300Mic()
+                    if (client?.audioOnly == false && lastRouteLabel != client?.bv300RouteLabel()) showImageBudget()
+                }
                 updateNotification()
                 delay(1000L)
             }
@@ -351,12 +357,12 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         startForegroundWithStatus(currentDetail)
     }
 
-    private fun stopLive() {
+    private fun stopLive(reason: String = "대화 종료") {
         if (stopping) return
         stopping = true
         sceneDelay?.cancel()
         sceneNotice?.cancel()
-        if (isBv300()) Bv300SessionDisplay.status = "Gemini 종료 · 대화를 다시 시작하세요"
+        if (isBv300()) Bv300SessionDisplay.status = "Gemini 종료 · $reason"
         sessionStarted = false
         sessionRunning = false
         idleStopJob?.cancel()
@@ -472,7 +478,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             if (state == GeminiLiveState.STOPPED) {
                 // A client-side stop (including free/economy cap) must destroy the service
                 // rather than leaving its foreground notification and microphone state alive.
-                stopLive()
+                stopLive(if (client?.focusEnded == true) "오디오 사용권 종료" else "음성 세션 중지")
                 return@launch
             }
             if (state == GeminiLiveState.ERROR) {
@@ -482,7 +488,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                     android.widget.Toast.makeText(this@GeminiLiveForegroundService, "Gemini 연결/세션 오류 · BV300 AI 설정의 진단을 확인하세요", android.widget.Toast.LENGTH_LONG).show()
                 }
                 // Do not retain an AudioRecord for ten more seconds while presenting an error.
-                stopLive()
+                stopLive(if (detail.contains("마이크") || detail.contains("microphone", true)) "마이크 연결 오류" else "서버 또는 세션 오류")
                 return@launch
             }
             updateNotification()
@@ -674,7 +680,15 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         serviceScope.launch(Dispatchers.Main) {
             bv300ReplyTimeout?.cancel()
             finishBv300Reply(interrupted = false)
-            if (isBv300() && !stopping) showImageBudget()
+            if (isBv300() && !stopping) {
+                showImageBudget()
+                val live = client
+                if (live != null && live.glassesBleInputActive) serviceScope.launch {
+                    live.awaitReplyAudioDrained(15_000L)
+                    if (!stopping && sessionStarted && client === live && isListening)
+                        live.recoverBv300Mic(afterReply = true)
+                }
+            }
             if (runPendingEndAction("goodbye spoken")) return@launch
             scheduleResponseIdleTimeout()
             sceneDelay?.cancel()
@@ -715,7 +729,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             when (name) {
                 GeminiLiveTools.END_SESSION -> {
                     sessionClient.sendToolResponse(id, name, JSONObject().put("result", "ending"))
-                    endAfterReply { stopLive() }
+                    endAfterReply { stopLive("종료 요청 수신") }
                 }
                 GeminiLiveTools.PHONE_TASK -> {
                     val task = args.optString(GeminiLiveTools.PHONE_TASK_ARG).trim()

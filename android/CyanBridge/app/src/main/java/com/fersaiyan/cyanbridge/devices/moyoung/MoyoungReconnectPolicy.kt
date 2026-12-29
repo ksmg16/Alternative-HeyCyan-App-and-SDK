@@ -47,3 +47,16 @@ internal object MoyoungMediaOutputPolicy {
         return peers.filter { it.name.trim().equals(expectedName, ignoreCase = true) }.singleOrNull()?.id
     }
 }
+
+internal object Bv300Continuity {
+    // A late cancel after the SDK already delivered AudioStop is not a new stop command.
+    fun cancelSession(streaming: Boolean, photo: Boolean, handsFree: Boolean, video: Boolean) =
+        streaming && !photo && !handsFree && !video
+
+    fun retryDelay(failed: Int): Long? = when (failed) {
+        0 -> 3000L
+        1 -> 6000L
+        2 -> 12000L
+        else -> null
+    }
+}

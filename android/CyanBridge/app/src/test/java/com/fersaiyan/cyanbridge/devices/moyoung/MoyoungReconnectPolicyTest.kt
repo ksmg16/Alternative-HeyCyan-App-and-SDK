@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MoyoungReconnectPolicyTest {
+    @Test fun lateAudioCancelAfterAnswerLeavesSessionAlive() {
+        val stream = MoyoungDialoguePcm { 0L }
+        stream.begin(true)
+        stream.offer(byteArrayOf(1, 0))
+        stream.finish(cancelled = false)
+        assertFalse(Bv300Continuity.cancelSession(stream.isStreaming(), false, false, false))
+        stream.begin(true)
+        assertTrue(Bv300Continuity.cancelSession(stream.isStreaming(), false, false, false))
+        assertFalse(Bv300Continuity.cancelSession(true, false, true, false))
+    }
+
+    @Test fun failedReconnectBudgetIsBounded() {
+        assertEquals(listOf(3000L, 6000L, 12000L, null), (0..3).map { Bv300Continuity.retryDelay(it) })
+    }
+
     @Test fun headsetCanRecoverAgainWithoutBleDisconnect() {
         val r = Bv300MicRecovery()
         assertFalse(r.shouldSwitch(0, true, true, true))
