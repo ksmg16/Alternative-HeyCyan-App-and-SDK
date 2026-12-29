@@ -36,6 +36,10 @@ import org.jetbrains.compose.resources.stringResource
 
 /** How the glasses are, read from the dashboard's English connection label. */
 object Bv300SessionDisplay {
+    var control by mutableStateOf<GlassesLink?>(null)
+    var mic by mutableStateOf("")
+    var camera by mutableStateOf("")
+    fun resetLive() { control = null; mic = ""; camera = "" }
     var status by mutableStateOf("Gemini Live · 대화 시작 전")
 }
 enum class GlassesLink { CONNECTED, CONNECTING, DISCONNECTED }
@@ -108,9 +112,10 @@ private fun AccessibleHomeScreen(
     hasCommands: Boolean,
     onOpen: (HomeRoute) -> Unit,
 ) {
-    val link = glassesLink(state.connectionLabel)
+    val reportedLink = glassesLink(state.connectionLabel)
     val known = hasKnownGlasses(state)
     val bv = state.deviceClassLabel.contains("MoYoung", true) || state.deviceClassLabel.contains("BV300", true)
+    val link = if (bv) Bv300SessionDisplay.control ?: reportedLink else reportedLink
     val status = statusText(state, link, known)
     // The glasses' audio is paired apart from the app's BLE link; check it while they are connected.
     var audioMissing by remember { mutableStateOf(false) }
@@ -126,9 +131,9 @@ private fun AccessibleHomeScreen(
         if (bv) {
             val connected = link == GlassesLink.CONNECTED
             val heading = when (link) {
-                GlassesLink.CONNECTED -> "안경 연결됨"
-                GlassesLink.CONNECTING -> "안경 연결 중…"
-                GlassesLink.DISCONNECTED -> "안경 연결 끊김"
+                GlassesLink.CONNECTED -> "안경 카메라 제어 연결됨"
+                GlassesLink.CONNECTING -> "카메라 제어 연결 중…"
+                GlassesLink.DISCONNECTED -> "카메라 제어 연결 끊김 (BLE)"
             }
             Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF283257), Color(0xFF171929))),
                 RoundedCornerShape(26.dp)).padding(22.dp).announceChanges(heading),
@@ -137,15 +142,20 @@ private fun AccessibleHomeScreen(
                 if (connected) state.batteryPercent?.takeIf { it in 0..100 && state.showBattery }?.let {
                     Text("배터리 $it%", color = Color.White, fontSize = 17.sp)
                 }
+                if (Bv300SessionDisplay.mic.isNotBlank())
+                    Text(Bv300SessionDisplay.mic, color = Color.White, fontSize = 16.sp)
+                if (Bv300SessionDisplay.camera.isNotBlank())
+                    Text(Bv300SessionDisplay.camera, color = Color(0xFFC0DAFF), fontSize = 16.sp)
                 Text(Bv300SessionDisplay.status, color = Color(0xFFC0DAFF), fontSize = 16.sp)
                 Text(if (connected) "무엇이 궁금하세요?" else "음성 대화", color = Color.White,
                     fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text(if (connected) "안경으로 보이는 장면을 물어보세요. 장면 설명을 누르면 안경에 촬영을 요청합니다."
+                Text(if (!connected && Bv300SessionDisplay.mic.isNotBlank()) "음성과 카메라는 따로 연결됩니다. 안경 다시 연결을 누르면 카메라 제어 연결을 시도합니다."
+                    else if (connected) "앞에 보이는 화면을 말로 물어보세요. 장면 설명 버튼은 사진 촬영을 요청합니다."
                     else "안경을 연결하기 전에도 휴대폰 또는 연결된 헤드셋으로 Gemini와 대화할 수 있어요. 카메라는 사용하지 않아요.",
                     color = Color(0xFFDFE3FF), fontSize = 17.sp, lineHeight = 25.sp)
             }
             if (link != GlassesLink.CONNECTING) {
-                BigButton(if (connected) "안경으로 Live 대화" else "음성만으로 대화하기 · Gemini",
+                if (Bv300SessionDisplay.mic.isBlank()) BigButton(if (connected) "안경으로 Live 대화" else "음성만으로 대화하기 · Gemini",
                     onClick = { onAction(GlassesDashboardAction.TestVoiceQuestion) }, testTag = "a11y_ask")
                 if (connected) BigButton("지금 보는 장면 설명",
                     onClick = { onAction(GlassesDashboardAction.TestImageQuestion) }, primary = false, testTag = "a11y_describe")

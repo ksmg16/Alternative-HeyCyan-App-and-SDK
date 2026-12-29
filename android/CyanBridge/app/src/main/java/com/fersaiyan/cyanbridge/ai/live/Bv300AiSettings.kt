@@ -37,7 +37,7 @@ object Bv300AiSettings {
     fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
     fun engineName(context: Context): String = if (usesGpt(context)) "GPT Realtime" else "Gemini Live"
     fun fallbackStill(context: Context) = runCatching {
-        prefs(context).getBoolean("sceneFallbackStill", false)
+        prefs(context).getBoolean("sceneFallbackStill", true)
     }.getOrDefault(false)
 
     private fun routeSummary(context: Context): String {
@@ -110,7 +110,7 @@ object Bv300AiSettings {
         refreshOptions()
         panel.addView(recovery)
         panel.addView(TextView(activity).apply {
-            text = "장면 질문만 선택한 경우에 적용됩니다. 사진 재시도는 기본 꺼짐입니다. 켜면 명확한 장면 질문에서 영상 수신 실패 시에만 안경 사진을 AI에 전송합니다. 마지막 장면 요청 후 30초 이내 영상이 종료됩니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 지역은 Android 지오코더 및 Open-Meteo에 전달될 수 있습니다. 시황은 지연될 수 있습니다."
+            text = "장면 질문만 선택한 경우에 적용됩니다. 저장된 사진 재시도 설정이 없으면 기본 켜짐입니다. 켜면 명확한 장면 질문에서 영상 수신 실패 시에만 안경 사진을 AI에 전송합니다. 새 화면 수신 후 추가 요청이 없으면 30초 뒤 영상이 종료됩니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 지역은 Android 지오코더 및 Open-Meteo에 전달될 수 있습니다. 시황은 지연될 수 있습니다."
         })
         val cityField = EditText(activity).apply {
             hint = "기본 날씨 지역 (시·군·구, 읍·면·동)"

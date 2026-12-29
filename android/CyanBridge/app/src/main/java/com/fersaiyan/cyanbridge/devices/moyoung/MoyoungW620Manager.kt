@@ -104,6 +104,8 @@ class MoyoungW620Manager private constructor(context: Context) {
     @Volatile private var automaticPhoto: AutomaticPhoto? = null
     @Volatile private var ignoreLateAutomaticPhotoUntil = 0L
     @Volatile internal var handsFreeMicActive = false
+    @Volatile internal var videoStage = "영상 시작 대기"
+        private set
     internal fun liveVideoActive(): Boolean = liveOwner != null
     private val aiScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -323,6 +325,7 @@ class MoyoungW620Manager private constructor(context: Context) {
      */
     internal suspend fun openLiveVideo(owner: Any, onStatus: (String, String) -> Unit): String =
         withContext(Dispatchers.Main.immediate) {
+            videoStage = "Wi-Fi 사용 확인"
             check(mediaMutex.tryLock(owner)) { "다른 안경 Wi-Fi 작업이 진행 중입니다." }
             liveOwner = owner
             try {
@@ -345,10 +348,12 @@ class MoyoungW620Manager private constructor(context: Context) {
                     val connected = async(start = CoroutineStart.UNDISPATCHED) {
                         withTimeout(WIFI_CONNECTION_TIMEOUT_MS) { wifiConnectionEvents.first { it } }
                     }
+                    videoStage = "안경 LIVE 모드 승인 대기"
                     Bv300LiveDiagnostics.video("안경 LIVE Wi-Fi 시작 요청")
                     onStatus("BV300 영상 연결", "안경 LIVE Wi-Fi 응답 대기")
                     active.enableWifi(CRPWifiType.LIVE)
                     ready.await()
+                    videoStage = "안경 Wi-Fi 연결 대기"
                     Bv300LiveDiagnostics.video("안경 LIVE 모드 승인")
                     check(isSelectedConnection(active)) { "BV300 BLE 연결 끊김" }
                     // The official SDK sample connects Wi-Fi after the mode has settled.
@@ -357,10 +362,12 @@ class MoyoungW620Manager private constructor(context: Context) {
                     onStatus("BV300 영상 연결", "Android Wi-Fi 연결 대기")
                     if (!connected.isCompleted) active.connectWifi()
                     connected.await()
+                    videoStage = "영상 주소 수신 대기"
                     Bv300LiveDiagnostics.video("안경 Wi-Fi 연결 확인 · RTSP 주소 대기")
                     address.await()
                 }
                 check(isSelectedConnection(active)) { "BV300 BLE 연결 끊김" }
+                videoStage = "첫 영상 화면 수신 대기"
                 Bv300LiveDiagnostics.video("안경 RTSP 주소 수신 · 첫 영상 프레임 대기")
                 url
             } catch (error: Throwable) {
@@ -560,7 +567,7 @@ class MoyoungW620Manager private constructor(context: Context) {
             toast("BV300 안경을 먼저 연결하세요.")
             return
         }
-        toast("${Bv300AiSettings.engineName(appContext)} · 안경 AI 버튼을 눌러 말하세요.")
+        toast("${Bv300AiSettings.engineName(appContext)} · 홈에서 마이크 연결 상태를 확인하세요.")
         requestKoreanLive(launchContext = context)
     }
 

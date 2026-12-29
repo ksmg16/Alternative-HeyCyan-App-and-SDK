@@ -2,6 +2,22 @@ package com.fersaiyan.cyanbridge.ai.live
 import org.junit.Assert.*
 import org.junit.Test
 class Bv300ConversationPolicyTest {
+    @Test fun yesterdaySurvivesToolAndFallback() {
+        val p = Bv300ConversationPolicy
+        for (q in listOf("어제 주식 현황", "어제 주식시장은 어땠어?", "어저께 국내 증시 알려줘")) {
+            assertEquals("market:어제 코스피 코스닥", p.fallback(q))
+            assertEquals("market:어제 코스피 코스닥", p.refine("web:한국 증시", q))
+            assertEquals("market:어제 코스피 코스닥", p.refine("market:코스피", q))
+        }
+        assertEquals("어제 코스닥", p.priorIndexRequest("어제 코스닥 종가"))
+        for (q in listOf("어제 미국 주식시장", "어제 코스피 수급", "어제 두산에너빌리티 주식 현황","어제 주식 검색하지 마"))
+            assertNull(p.priorIndexRequest(q))
+    }
+    @Test fun screenUtteranceWithParticles() {
+        assertTrue(Bv300ConversationPolicy.explicitScene("지금 보이는 화면이 뭐냐고?"))
+        assertFalse(Bv300ConversationPolicy.explicitScene("화면 보지 마"))
+    }
+
     @Test fun promptGuardDoesNotLoseUserPreference() {
         val p = Bv300ConversationPolicy.systemPrompt("한국어로 설명")
         assertTrue(p.contains("한국어로 설명"))

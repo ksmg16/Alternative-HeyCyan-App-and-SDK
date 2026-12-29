@@ -37,13 +37,29 @@ internal object Bv300ConversationPolicy {
     fun deltaC(today: Double, yesterday: Double): Double =
         kotlin.math.round((today - yesterday) * 10.0) / 10.0
 
+    fun priorIndexRequest(words: String): String? {
+        val t = words.filterNot { it.isWhitespace() }.trimEnd('?', '.', '!')
+        if (!yesterday(t) || isFlow(t) || t.length > 65) return null
+        val body = t.replace("어저께","").replace("어제","")
+        val market = Regex("(국내|우리나라|한국|서울)?(주식시장|주식|증시|시황|코스피(와|랑|하고|및|,)?코스닥|코스피|코스닥)")
+        if (!market.containsMatchIn(body)) return null
+        val rest = body.replace(market,"").replace(Regex("알려주세요|알려줘|설명해줘|말해줘|요약해줘|어땠어요|어땠어|어땠지|어때|어떻게됐어|어떻게끝났어|어떻게됐지|어떻게마감했어|어떻게|됐어|현황|상황|시황|결과|마감|종가|지수|시장|등락률|좀|은|는|이|가|을|를|의|요|,|안녕|그럼"), "")
+        if (rest.isNotEmpty()) return null
+        return when {
+            "코스피" in t && "코스닥" !in t -> "어제 코스피"
+            "코스닥" in t && "코스피" !in t -> "어제 코스닥"
+            else -> "어제 코스피 코스닥"
+        }
+    }
+
     fun fallback(words: String): String? {
         val q = words.trim().take(160)
         val t = q.replace(" ", "")
         if (listOf("하지마","그만","하지않","말아","하지말고","주가아니","주식시장이란","하지말","검색해도","검색할수","검색가능","검색이안","검색하지","검색하지마","할수없","안돼","안되").any { t.contains(it) }) return null
+        priorIndexRequest(q)?.let { return "market:" + it }
         if (isFlow(t)) return "market:" + q
         if (listOf("주식시장","증시","시황","코스피","코스닥","나스닥","다우지수","현재주가","주가어","주가얼마","주가알려","주가좀","주가가").any { t.contains(it) })
-            return "market:" + if (t.contains("주식시장") && !listOf("미국","일본","중국","유럽","해외","뉴욕").any { t.contains(it) }) "코스피 코스닥" else q
+            return "market:" + if (!yesterday(q) && t.contains("주식시장") && !listOf("미국","일본","중국","유럽","해외","뉴욕").any { t.contains(it) }) "코스피 코스닥" else q
         if (compareWeather(t)) return "weather:" + ((if ("날씨" in t || "기온" in t) spokenRegion(q) else null) ?: "default")
         if (t.contains("날씨") || t.contains("기온")) {
             if (listOf("내일","모레","어제","주말","다음주").any { t.contains(it) }) return "web:" + q
@@ -58,6 +74,9 @@ internal object Bv300ConversationPolicy {
 
     fun refine(task: String, words: String): String {
         val compact = words.replace(" ", "")
+        if (task.startsWith("market:", true) || task.startsWith("web:", true)) {
+            priorIndexRequest(words)?.let { return "market:" + it }
+        }
         if (task.startsWith("web:", true) && compareWeather(compact)) return fallback(words) ?: task
         if (task.startsWith("weather:", true) && ("날씨" in words || "기온" in words)) {
             val region = spokenRegion(words)
@@ -93,6 +112,7 @@ internal object Bv300ConversationPolicy {
         if (blockScene(words)) return false
         if (photoRequested(words)) return true
         val compact = words.replace(" ","").trimEnd('?', '.', '!')
+        if (Regex("(지금|앞에|내앞에|내가|안경으로|보이는|보고있는){0,5}(화면|모니터|장면)(이|은|에|을)?(뭐냐고|뭐야|뭐지|뭐예요|뭐냐|뭔가요|뭔지알려줘|무슨화면이야|뭐가떠있어|뭐가보여|읽어줘|설명해줘)").matches(compact)) return true
         if (Regex("(지금|앞에|눈앞에|안경으로|내앞에|보이는)*(어떤|무슨)화면(이|을|가)?(보여|보이나|보이니|보이냐|보이나요|보고있어|떠있어|인지알려줘)").matches(compact)) return true
         val t = words.replace(" ", "").trimEnd('?', '.', '!')
         if (t.length > 65) return false

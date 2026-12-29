@@ -5,6 +5,8 @@ import com.fersaiyan.cyanbridge.ai.search.WebSearchAssist
 import com.fersaiyan.cyanbridge.ai.search.WebSearchEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONObject
 
 internal object Bv300Lookup {
@@ -57,6 +59,43 @@ internal object Bv300Lookup {
 
     fun handles(task: String) = listOf("weather:", "market:", "web:").any { task.startsWith(it, true) }
     private fun error(reason: String) = JSONObject().put("result","unavailable").put("message",reason)
+    private fun dailyIndex(code: String, date: String): JSONObject? {
+        val url = java.net.URL("https://m.stock.naver.com/api/index/$code/price")
+        val c = url.openConnection() as java.net.HttpURLConnection
+        try {
+            c.connectTimeout = 3500
+            c.readTimeout = 3500
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("Accept", "application/json")
+            if (c.responseCode != 200) return null
+            val rows = org.json.JSONArray(c.inputStream.bufferedReader().use { it.readText() })
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                if (row.optString("localTradedAt") != date) continue
+                fun number(k: String) = row.optString(k).replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() }
+                val close = number("closePrice")?.takeIf { it > 0 } ?: continue
+                val change = number("fluctuationsRatio") ?: continue
+                return JSONObject().put("index",code).put("date_kst",date).put("close",close)
+                    .put("change_percent",change).put("url",url.toString())
+            }
+            return null
+        } finally { c.disconnect() }
+    }
+
+    private suspend fun yesterdayIndices(subject: String, date: String, now: String): JSONObject? = coroutineScope {
+        val codes = listOfNotNull(if ("코스피" in subject) "KOSPI" else null, if ("코스닥" in subject) "KOSDAQ" else null)
+        val jobs = codes.map { code -> async(Dispatchers.IO) {
+            try { dailyIndex(code, date) } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (_: Exception) { null }
+        } }
+        val rows = jobs.mapNotNull { it.await() }
+        if (rows.isEmpty()) return@coroutineScope null
+        JSONObject().put("result", "success").put("source", "네이버페이 증권 일별지수")
+            .put("retrieved_kst", now).put("requested_date_kst",date)
+            .put("indices",org.json.JSONArray(rows)).put("requested_indices",org.json.JSONArray(codes))
+            .put("guide","해당 거래일의 지수별 종가와 전일 대비 등락률(%)을 한국어로 말하세요. 없는 지수는 자료 미확인으로 구분하고 이유나 수급을 추측하지 마세요.")
+    }
+
     suspend fun run(context: Context, task: String): JSONObject {
         val value = task.substringAfter(':').trim().take(140)
         val weather = task.startsWith("weather:", true)
@@ -64,6 +103,10 @@ internal object Bv300Lookup {
         val formatter = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
         formatter.timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul")
         val now = formatter.format(java.util.Date())
+        if (market) Bv300ConversationPolicy.priorIndexRequest(value)?.let { subject ->
+            val day = java.util.Calendar.getInstance(formatter.timeZone).apply { add(java.util.Calendar.DATE, -1) }
+            yesterdayIndices(subject, formatter.format(day.time).take(10), now)?.let { return it }
+        }
         val term = when {
             weather -> {
                 val city = if (value in listOf("default","현재 위치","현재위치","여기","내 위치","")) Bv300AiSettings.city(context) else value

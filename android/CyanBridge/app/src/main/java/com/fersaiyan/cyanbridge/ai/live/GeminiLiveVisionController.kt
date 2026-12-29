@@ -94,7 +94,7 @@ class GeminiLiveVisionController(
         Bv300LiveDiagnostics.video("안경 영상 종료 요청")
     }
 
-    private suspend fun prepareSceneVideo(): String? {
+    private suspend fun prepareSceneVideo(sameTurn: () -> Boolean): String? {
         if (android.os.Build.VERSION.SDK_INT >= 33 && appContext.checkSelfPermission(android.Manifest.permission.NEARBY_WIFI_DEVICES) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             Bv300LiveDiagnostics.video("주변 Wi-Fi 기기 권한 필요")
             return "wifi_permission"
@@ -107,19 +107,36 @@ class GeminiLiveVisionController(
         val requestedAt = System.currentTimeMillis()
         sceneClose?.cancel()
         sceneClose = scope.launch {
-            delay(30_000L)
+            delay(65_000L)
             if (ticket == sceneGeneration) stopSceneVideo()
         }
-        // Cold RTSP setup may take longer than the former 10 s. Never send a pre-question frame.
-        repeat(180) {
+        val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext)
+        var stage = ""
+        // Wi-Fi starts before VLC. Allow the full connection window and first frame startup.
+        repeat(600) {
+            if (!sameTurn()) {
+                if (ticket == sceneGeneration) stopSceneVideo()
+                return "cancelled"
+            }
+            if (it % 10 == 0 && stage != manager.videoStage) {
+                stage = manager.videoStage
+                onStatus(stage)
+            }
             if (!active || ticket != sceneGeneration) return "cancelled"
             if (streamFailed || streamJob?.isActive != true) return "stream_failed"
             val frame = latestStreamFrame.get()
             if (frame != null && frame.timestampMs >= requestedAt &&
-                System.currentTimeMillis() - frame.timestampMs in 0L..STREAM_FRAME_MAX_AGE_MS.toLong()) return null
+                System.currentTimeMillis() - frame.timestampMs in 0L..STREAM_FRAME_MAX_AGE_MS.toLong()) {
+                sceneClose?.cancel()
+                sceneClose = scope.launch {
+                    delay(30_000L)
+                    if (ticket == sceneGeneration) stopSceneVideo()
+                }
+                return null
+            }
             delay(100L)
         }
-        Bv300LiveDiagnostics.video("영상 준비 중 · 18초간 새 화면 미수신")
+        Bv300LiveDiagnostics.video("영상 준비 중 · 60초간 새 화면 미수신")
         return "no_frame"
     }
 
@@ -129,7 +146,7 @@ class GeminiLiveVisionController(
         if (deviceClass == DeviceClass.MOYOUNG_W620 && client.selectiveScene) {
             questionVideo = Bv300AiSettings.videoOnQuestion(appContext)
             allowStillRecovery = Bv300AiSettings.fallbackStill(appContext)
-            onStatus(if (questionVideo) "시각 질문 시 영상 시작" else "시각 질문 시 사진 촬영")
+            onStatus(if (!questionVideo) "장면 질문 시 사진 촬영" else if (allowStillRecovery) "영상 우선 · 영상 미수신 시 사진 1장" else "영상 우선 · 사진 재시도 꺼짐")
             return
         }
         if (deviceClass == DeviceClass.MOYOUNG_W620 &&
@@ -207,10 +224,21 @@ class GeminiLiveVisionController(
             Bv300LiveDiagnostics.beginView()
             val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext)
             if (!manager.isConnected()) {
-                Bv300LiveDiagnostics.video("BLE 미연결")
-                return "ble_off"
+                onStatus("카메라 제어 재연결 중")
+                com.fersaiyan.cyanbridge.ui.AutoPairManager.requestConnect(appContext, "bv300_visual_question")
+                val connected = kotlinx.coroutines.withTimeoutOrNull(21000L) {
+                    while (active && sameTurn() && !manager.isConnected()) delay(150L)
+                    manager.isConnected()
+                }
+                if (!active || !sameTurn()) return "cancelled"
+                if (connected != true) {
+                    onStatus("카메라 제어 연결 실패 · BLE")
+                    return "ble_off"
+                }
             }
-            val failure = if (!photo && questionVideo) prepareSceneVideo() else null
+            val failure = if (!photo && questionVideo) prepareSceneVideo(sameTurn) else null
+            if (failure == "no_frame" || failure == "stream_failed")
+                onStatus("영상 미수신 · " + manager.videoStage)
             val recovery = failure != null && Bv300ConversationPolicy.fallbackStill(
                 allowStillRecovery, words, failure, active && sameTurn())
             if (failure != null && !recovery) {
@@ -241,13 +269,14 @@ class GeminiLiveVisionController(
                 manager.captureLiveStill()
             }
             if (!active || generation != sceneGeneration || jpeg.isEmpty()) return "cancelled"
-            if (usePhoto && !sameTurn()) return "cancelled"
+            if (!sameTurn()) return "cancelled"
             Bv300LiveDiagnostics.viewSource(when {
                 recovery -> "영상 실패 후 안경 사진 수신"
                 usePhoto -> "안경 사진 수신"
                 else -> "안경 영상에서 새 화면 추출"
             })
             if (!client.sendSceneFrame(jpeg)) return "send_failed"
+            onStatus(Bv300LiveDiagnostics.lastView + " · 전송 요청")
             if (!active || generation != sceneGeneration) return "cancelled"
             lastManualImageMs = System.currentTimeMillis()
             return "sent"

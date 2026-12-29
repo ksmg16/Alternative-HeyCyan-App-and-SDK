@@ -100,6 +100,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         client = GeminiLiveClient(this, this, tokenProvider = GeminiLiveDebugEndpoint.tokenProvider(this))
         announcementTts = TtsSpeaker(applicationContext, TAG)
         visionController = GeminiLiveVisionController(this, client!!) { message ->
+            if (isBv300() && !stopping && client?.audioOnly == false) Bv300SessionDisplay.camera = message
             visionStatus = message
             updateNotification()
         }
@@ -211,6 +212,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onDestroy() {
+        Bv300SessionDisplay.resetLive()
         sessionRunning = false
         idleStopJob?.cancel()
         responseIdleJob?.cancel()
@@ -250,8 +252,9 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     private fun showImageBudget() {
         val left = client?.remainingVisualInputs() ?: 0
         lastRouteLabel = client?.bv300RouteLabel()
+        Bv300SessionDisplay.mic = if (client?.audioOnly == true) "음성 전용" else lastRouteLabel.orEmpty()
         Bv300SessionDisplay.status = if (client?.audioOnly == true) "Gemini · 음성 전용" else
-            "Gemini 연결 · $lastRouteLabel\n남은 이미지 ${left}장 · 60초 무입력 시 종료"
+            "Gemini 연결 · 남은 이미지 ${left}장 · 60초 무입력 시 종료"
     }
 
     private fun scheduleResponseIdleTimeout() {
@@ -273,6 +276,14 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         tickerJob = serviceScope.launch {
             while (isListening) {
                 if (!stopping && isBv300()) {
+                    if (client?.audioOnly == false) {
+                        val control = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()
+                        Bv300SessionDisplay.control = when {
+                            control?.isConnected() == true -> com.fersaiyan.cyanbridge.shared.ui.accessible.GlassesLink.CONNECTED
+                            control?.state?.value?.protocolState == "CONNECTING" -> com.fersaiyan.cyanbridge.shared.ui.accessible.GlassesLink.CONNECTING
+                            else -> com.fersaiyan.cyanbridge.shared.ui.accessible.GlassesLink.DISCONNECTED
+                        }
+                    }
                     client?.recoverBv300Mic()
                     if (client?.audioOnly == false && lastRouteLabel != client?.bv300RouteLabel()) showImageBudget()
                 }
@@ -364,6 +375,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         sceneNotice?.cancel()
         if (isBv300()) Bv300SessionDisplay.status = "Gemini 종료 · $reason"
         sessionStarted = false
+        Bv300SessionDisplay.resetLive()
         sessionRunning = false
         idleStopJob?.cancel()
         cancelResponseIdleTimeout("session stopped")
@@ -463,7 +475,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             currentDetail = detail.ifBlank { state.name.lowercase().replaceFirstChar(Char::uppercase) }
             val listening = state == GeminiLiveState.LISTENING
             isListening = listening
-            if (!listening) bv300ReplyTimeout?.cancel()
+            if (!listening) {
+                bv300ReplyTimeout?.cancel()
+                if (isBv300()) Bv300SessionDisplay.resetLive()
+            }
             if (isBv300() && listening && !stopping) showImageBudget()
             // A LISTENING update queued behind the stop (e.g. Gemini's goodbye turn) must not
             // re-open the glasses camera after the session ended.
@@ -583,7 +598,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         if (result == "cancelled" || stopping) return
         val message = when (result) {
             "sent" -> "화면은 보냈지만 아직 답이 오지 않았습니다."
-            "ble_off" -> "안경 블루투스 연결이 끊겼습니다."
+            "ble_off" -> "안경 카메라 제어 연결을 복구하지 못했습니다."
             "send_failed" -> "화면은 받았지만 제미나이 전송에 실패했습니다."
             "wifi_permission" -> "휴대폰에서 주변 기기 권한을 허용해 주세요."
             "stream_failed" -> "안경 영상 연결이 끊겼습니다."
@@ -623,6 +638,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             pending.complete(result)
             if (stopping || client !== live || toolJoinedScene || epoch != lookupEpoch) return
             reportScene(result)
+            if (result == "sent") Bv300SessionDisplay.camera = Bv300LiveDiagnostics.lastView
             if (result == "sent") live.sendTextTurn("방금 받은 새 화면으로 직전 질문에 한국어로 답하세요. 추가 도구를 호출하지 마세요.")
         } finally {
             pending.complete("cancelled")
@@ -669,7 +685,14 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 previousWeatherRegion = resolved.substringAfter(':')
             val state = if (result.optString("result") == "success") " 자료 수신" else " 자료 미확인"
             if (!stopping) {
-                Bv300SessionDisplay.status = kind + state
+                val indices = result.optJSONArray("indices")
+                val summary = if (indices == null) "" else (0 until indices.length()).joinToString(" · ") { i ->
+                    val row = indices.getJSONObject(i)
+                    val label = if (row.optString("index") == "KOSPI") "코스피" else "코스닥"
+                    "$label ${row.optString("close")} (${row.optString("change_percent")}%)"
+                }
+                Bv300SessionDisplay.status = if (summary.isBlank()) kind + state else
+                    result.optString("requested_date_kst") + " 종가\n" + summary
                 Bv300LiveDiagnostics.lookup(kind + state + " · " + result.optString("source", result.optString("message")).take(75))
             }
             return result
@@ -758,7 +781,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         if (!stopping && client === sessionClient) {
                             val detail = when (result) {
                                 "sent" -> Bv300LiveDiagnostics.lastView + " · 새 화면만 보고 답하세요. 영상 실패 후 사진이면 사진 기준이라고 말하세요."
-                                "ble_off" -> "안경 블루투스 연결이 끊겼습니다."
+                                "ble_off" -> "안경 카메라 제어 연결을 복구하지 못했습니다."
                                 "send_failed" -> "안경 화면 수신 후 Gemini 전송 실패"
                                 "wifi_permission" -> "주변 Wi-Fi 기기 권한 필요 · 휴대폰의 앱 권한에서 주변 기기 허용을 안내하세요."
                                 "stream_failed" -> "영상 연결 실패. '사진으로 확인해 줘'라고 말하면 한 장만 찍을 수 있다고 안내하세요."
