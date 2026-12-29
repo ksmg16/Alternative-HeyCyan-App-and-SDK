@@ -93,4 +93,20 @@ class Bv300ConversationPolicyTest {
         assertFalse(p.photoRequested("사진으로 확인해 줘 하지 마"))
         assertFalse(p.photoRequested("앞에 어떤 화면이 보여"))
     }
+
+    @Test fun oneShotRecoveryRequiresExplicitIntentConsentAndSameTurn() {
+        val p = Bv300ConversationPolicy
+        val screen = "앞에 보이는 화면이 뭐야?"
+        assertTrue(p.fallbackStill(true, screen, "no_frame", true))
+        assertTrue(p.fallbackStill(true, screen, "stream_failed", true))
+        assertFalse(p.fallbackStill(false, screen, "no_frame", true))
+        assertFalse(p.fallbackStill(true, screen, "no_frame", false))
+        for (reason in listOf("cancelled","limit","busy","wifi_permission","ble_off","send_failed","sent"))
+            assertFalse(p.fallbackStill(true, screen, reason, true))
+        for (words in listOf("사진으로 확인해 줘","서울 날씨 어때","카메라 꺼 줘","사진 찍지 마","오늘 뉴스", ""))
+            assertFalse(p.fallbackStill(true, words, "no_frame", true))
+        assertTrue(p.blockScene("사진 찍지 말아 줘"))
+        assertTrue(p.blockScene("어제와 오늘 날씨를 비교해 줘"))
+        assertFalse(p.blockScene("화면에 보이는 날씨 읽어줘"))
+    }
 }

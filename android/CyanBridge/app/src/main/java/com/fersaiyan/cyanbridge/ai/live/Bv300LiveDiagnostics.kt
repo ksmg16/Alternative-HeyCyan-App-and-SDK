@@ -65,10 +65,14 @@ internal object Bv300LiveDiagnostics {
     }
     fun lookup(value: String) { search = value }
     fun mic(value: String) { microphone = value }
+    @Volatile var lastView: String = "아직 요청 없음"
+        private set
+    fun viewSource(label: String) { lastView = label; video(label) }
     private val stages = ArrayDeque<String>()
-    @Synchronized fun beginView() { stages.clear(); video("시각 요청 수신") }
+    @Synchronized fun beginView() { stages.clear(); viewSource("안경 화면 요청 중") }
     @Synchronized fun video(value: String) {
         video = value
+        if (value.contains("미수신") || value.contains("권한 필요") || value.contains("미연결")) lastView = value
         if (stages.lastOrNull() != value) stages.addLast(value)
         while (stages.size > 12) stages.removeFirst()
     }

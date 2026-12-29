@@ -73,10 +73,24 @@ internal object Bv300ConversationPolicy {
         return task
     }
 
+    // Only explicit scene questions are eligible for the optional one-shot recovery.
+    fun fallbackStill(enabled: Boolean, words: String, reason: String, sameTurn: Boolean): Boolean =
+        enabled && sameTurn && (reason == "stream_failed" || reason == "no_frame") &&
+            !photoRequested(words) && explicitScene(words)
+
+    fun blockScene(words: String): Boolean {
+        val q = words.filterNot { it.isWhitespace() }
+        return listOf("촬영하지", "찍지마", "찍지말", "사진금지", "카메라꺼", "카메라끄", "화면보지마",
+            "촬영금지","카메라켜지마","카메라켜지말","카메라사용하지","영상종료","장면공유중지").any { it in q } ||
+            (("날씨" in q || "기온" in q || "주가" in q || "뉴스" in q) &&
+                listOf("앞에","화면","보이는","모니터","사진","글자").none { it in q })
+    }
+
     fun photoRequested(words: String) = words.replace(" ","").trimEnd('?', '.', '!') in
         setOf("사진으로확인해줘","사진으로봐줘","사진으로다시확인해줘","사진찍어서알려줘","사진으로확인해줘요")
 
     fun explicitScene(words: String): Boolean {
+        if (blockScene(words)) return false
         if (photoRequested(words)) return true
         val compact = words.replace(" ","").trimEnd('?', '.', '!')
         if (Regex("(지금|앞에|눈앞에|안경으로|내앞에|보이는)*(어떤|무슨)화면(이|을|가)?(보여|보이나|보이니|보이냐|보이나요|보고있어|떠있어|인지알려줘)").matches(compact)) return true

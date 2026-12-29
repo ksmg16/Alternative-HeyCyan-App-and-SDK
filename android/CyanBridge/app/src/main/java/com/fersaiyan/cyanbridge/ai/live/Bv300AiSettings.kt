@@ -36,6 +36,29 @@ object Bv300AiSettings {
     fun usesGpt(context: Context): Boolean = runCatching { prefs(context).getBoolean("gpt", false) }.getOrDefault(false)
     fun apiKey(context: Context): String = runCatching { prefs(context).getString("key", "").orEmpty() }.getOrDefault("")
     fun engineName(context: Context): String = if (usesGpt(context)) "GPT Realtime" else "Gemini Live"
+    fun fallbackStill(context: Context) = runCatching {
+        prefs(context).getBoolean("sceneFallbackStill", false)
+    }.getOrDefault(false)
+
+    private fun routeSummary(context: Context): String {
+        val manager = MoyoungW620Manager.instanceOrNull()
+        val profile = com.fersaiyan.cyanbridge.devices.DeviceProfileStore.loadLastSelected(context)
+        val devices = runCatching {
+            (context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager)
+                .getDevices(android.media.AudioManager.GET_DEVICES_ALL).filter { d ->
+                    d.type in setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                        MoyoungHandsFreePolicy.matches(d.productName.toString(), d.address, profile?.advertisedName, profile?.macAddress)
+                }
+        }.getOrDefault(emptyList())
+        fun status(found: Boolean) = if (found) "감지" else "미감지"
+        return listOf("안경 제어 · " + if (manager?.isConnected() == true) "연결됨" else "미연결",
+            "블루투스 마이크 · " + status(devices.any { it.isSource }),
+            "블루투스 출력 · " + status(devices.any { it.isSink }),
+            "안경 영상 연결 작업 · " + if (manager?.liveVideoActive() == true) "진행 중" else "대기",
+            "최근 화면 · " + Bv300LiveDiagnostics.lastView).joinToString("\n")
+    }
+
     fun videoOnQuestion(context: Context) = runCatching { prefs(context).getBoolean("sceneVideo", true) }.getOrDefault(true)
     fun selective(context: Context) = runCatching { prefs(context).getBoolean("sceneOnly", true) }.getOrDefault(true)
     fun city(context: Context) = runCatching { prefs(context).getString("weatherCity", "").orEmpty() }.getOrDefault("")
@@ -64,8 +87,21 @@ object Bv300AiSettings {
             isChecked = videoOnQuestion(activity)
         }
         panel.addView(videoBox)
+        val recovery = android.widget.CheckBox(activity).apply {
+            text = "영상 실패 시 안경 사진 1장으로 재시도 (촬영음 가능)"
+            isChecked = fallbackStill(activity)
+        }
+        fun refreshOptions() {
+            videoBox.isEnabled = selectiveBox.isChecked && !gpt.isChecked
+            recovery.isEnabled = videoBox.isEnabled && videoBox.isChecked
+        }
+        selectiveBox.setOnCheckedChangeListener { _, _ -> refreshOptions() }
+        videoBox.setOnCheckedChangeListener { _, _ -> refreshOptions() }
+        group.setOnCheckedChangeListener { _, _ -> refreshOptions() }
+        refreshOptions()
+        panel.addView(recovery)
         panel.addView(TextView(activity).apply {
-            text = "장면 질문만 선택한 경우에 적용됩니다. 영상이 연결되지 않으면 자동 촬영하지 않습니다. 마지막 장면 요청 후 30초 이내 영상이 종료됩니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 지역은 Android 지오코더 및 Open-Meteo에 전달될 수 있습니다. 시황은 지연될 수 있습니다."
+            text = "장면 질문만 선택한 경우에 적용됩니다. 사진 재시도는 기본 꺼짐입니다. 켜면 명확한 장면 질문에서 영상 수신 실패 시에만 안경 사진을 AI에 전송합니다. 마지막 장면 요청 후 30초 이내 영상이 종료됩니다. 공개 검색어는 기본 Google 또는 선택한 Brave, 날씨 지역은 Android 지오코더 및 Open-Meteo에 전달될 수 있습니다. 시황은 지연될 수 있습니다."
         })
         val cityField = EditText(activity).apply {
             hint = "기본 날씨 지역 (시·군·구, 읍·면·동)"
@@ -113,13 +149,16 @@ object Bv300AiSettings {
         panel.addView(TextView(activity).apply {
             text = "기본 지역을 저장하면 지역명 없이 날씨를 물어볼 수 있습니다(Open-Meteo). 설정은 다음 대화부터 적용됩니다. GPT는 개인 API 키와 별도 API 사용료가 필요합니다. 음성과 사진은 선택한 AI 서버로 전송됩니다. 키는 이 기기의 암호화 저장소에 저장되며 앱에 내장하지 않습니다."
         })
+        val routes = TextView(activity).apply { text = routeSummary(activity) }
+        panel.addView(routes)
         panel.addView(Button(activity).apply {
             text = "BV300 연결·응답 진단"
             setOnClickListener {
+                routes.text = routeSummary(activity)
                 val link = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.state?.value
                 val ble = link?.connectionLabel ?: "BLE 연결 전"
                 AlertDialog.Builder(activity).setTitle("BV300 실제 연결 상태")
-                    .setMessage("선택: ${engineName(activity)}\nBLE: $ble\n\n${Bv300LiveDiagnostics.summary()}\n\n안경 통화/미디어 연결은 Android 블루투스 설정에서 별도로 확인하세요.")
+                    .setMessage("선택: ${engineName(activity)}\nBLE: $ble\n${routes.text}\n\n${Bv300LiveDiagnostics.summary()}\n\n안경 통화/미디어 연결은 Android 블루투스 설정에서 별도로 확인하세요.")
                     .setPositiveButton("확인", null).show()
             }
         })
@@ -204,6 +243,7 @@ object Bv300AiSettings {
                         .putBoolean("braveEnabled", brave.isChecked).putString("braveKey", searchToken)
                         .putBoolean("sceneOnly", selectiveBox.isChecked)
                         .putBoolean("sceneVideo", videoBox.isChecked)
+                        .putBoolean("sceneFallbackStill", recovery.isChecked && recovery.isEnabled)
                         .putString("weatherCity", cityField.text.toString().trim().take(40))
                         .putString("prompt", promptField.text.toString().take(4000)).commit())
                     if (useGpt && GeminiLiveForegroundService.sessionRunning) GeminiLiveForegroundService.stop(activity)

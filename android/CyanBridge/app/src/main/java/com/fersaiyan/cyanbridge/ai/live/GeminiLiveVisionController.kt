@@ -81,6 +81,7 @@ class GeminiLiveVisionController(
     private var sceneClose: Job? = null
     @Volatile private var sceneGeneration = 0L
     private var questionVideo = false
+    private var allowStillRecovery = false
     fun stopSceneVideo() {
         if (deviceClass != DeviceClass.MOYOUNG_W620) return
         sceneGeneration++
@@ -119,7 +120,6 @@ class GeminiLiveVisionController(
             delay(100L)
         }
         Bv300LiveDiagnostics.video("영상 준비 중 · 18초간 새 화면 미수신")
-        stopSceneVideo()
         return "no_frame"
     }
 
@@ -128,6 +128,7 @@ class GeminiLiveVisionController(
         active = true
         if (deviceClass == DeviceClass.MOYOUNG_W620 && client.selectiveScene) {
             questionVideo = Bv300AiSettings.videoOnQuestion(appContext)
+            allowStillRecovery = Bv300AiSettings.fallbackStill(appContext)
             onStatus(if (questionVideo) "시각 질문 시 영상 시작" else "시각 질문 시 사진 촬영")
             return
         }
@@ -195,7 +196,9 @@ class GeminiLiveVisionController(
         scope.cancel()
     }
 
-    suspend fun requestScene(photo: Boolean = false): String {
+    suspend fun requestScene(words: String, sameTurn: () -> Boolean): String {
+        val photo = Bv300ConversationPolicy.photoRequested(words)
+        if (Bv300ConversationPolicy.blockScene(words)) return "cancelled"
         if (!active || deviceClass != DeviceClass.MOYOUNG_W620 || !client.selectiveScene || client.audioOnly) return "inactive"
         if (client.remainingVisualInputs() <= 0) return "limit"
         if ((photo || !questionVideo) && System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
@@ -207,26 +210,43 @@ class GeminiLiveVisionController(
                 Bv300LiveDiagnostics.video("BLE 미연결")
                 return "ble_off"
             }
-            if (photo) {
+            val failure = if (!photo && questionVideo) prepareSceneVideo() else null
+            val recovery = failure != null && Bv300ConversationPolicy.fallbackStill(
+                allowStillRecovery, words, failure, active && sameTurn())
+            if (failure != null && !recovery) {
+                if (failure == "no_frame" || failure == "stream_failed") stopSceneVideo()
+                return failure
+            }
+            val usePhoto = photo || recovery || !questionVideo
+            if (photo || recovery) {
                 val previous = streamJob
                 stopSceneVideo()
                 val ticket = sceneGeneration
                 if (previous != null && kotlinx.coroutines.withTimeoutOrNull(4000L) { previous.join(); true } != true) return "busy"
-                if (!active || ticket != sceneGeneration) return "cancelled"
-                Bv300LiveDiagnostics.video("음성 요청으로 사진 한 장")
-            } else if (questionVideo) prepareSceneVideo()?.let { return it }
+                if (!active || ticket != sceneGeneration || !sameTurn()) return "cancelled"
+                if (manager.liveVideoActive() || !manager.isConnected()) return "busy"
+                if (System.currentTimeMillis() - lastManualImageMs < MANUAL_IMAGE_DEDUPE_MS) return "recent"
+                Bv300LiveDiagnostics.viewSource(if (recovery) "영상 미수신 · 안경 사진 1장 요청" else "음성 요청으로 사진 한 장")
+            }
             val generation = sceneGeneration
-            val jpeg = if (!photo && (questionVideo || (streamJob != null && !streamFailed))) {
+            val jpeg = if (!usePhoto) {
                 val frame = latestStreamFrame.getAndSet(null) ?: return "no_frame"
                 try {
                     if (System.currentTimeMillis() - frame.timestampMs > STREAM_FRAME_MAX_AGE_MS) return "no_frame"
                     withContext(Dispatchers.Default) { frame.bitmap.toGeminiLiveJpeg() }
                 } finally { frame.bitmap.recycle() }
             } else {
-                com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.getInstance(appContext).captureLiveStill()
+                if (!active || !sameTurn()) return "cancelled"
+                lastManualImageMs = System.currentTimeMillis()
+                manager.captureLiveStill()
             }
             if (!active || generation != sceneGeneration || jpeg.isEmpty()) return "cancelled"
-            Bv300LiveDiagnostics.video(if (photo || !questionVideo) "안경 사진 수신" else "영상에서 새 화면 추출")
+            if (usePhoto && !sameTurn()) return "cancelled"
+            Bv300LiveDiagnostics.viewSource(when {
+                recovery -> "영상 실패 후 안경 사진 수신"
+                usePhoto -> "안경 사진 수신"
+                else -> "안경 영상에서 새 화면 추출"
+            })
             if (!client.sendSceneFrame(jpeg)) return "send_failed"
             if (!active || generation != sceneGeneration) return "cancelled"
             lastManualImageMs = System.currentTimeMillis()
@@ -364,7 +384,7 @@ class GeminiLiveVisionController(
                 if (generation != sceneGeneration) return@launch
                 streamFailed = true
                 latestStreamFrame.getAndSet(null)?.bitmap?.recycle()
-                Bv300LiveDiagnostics.video(if (questionVideo) "영상 미수신 · 자동 사진 없음" else "BV300 영상 수신 실패 · 자동 촬영 모드로 전환")
+                Bv300LiveDiagnostics.video(if (questionVideo) "안경 영상 미수신" else "BV300 영상 수신 실패 · 자동 촬영 모드로 전환")
                 if (active) onStatus(if (questionVideo) "영상 미수신" else "BV300 라이브 영상 실패 · 다음 질문부터 자동 촬영 시도")
                 Log.w(TAG, "BV300 live video failed", error)
             }

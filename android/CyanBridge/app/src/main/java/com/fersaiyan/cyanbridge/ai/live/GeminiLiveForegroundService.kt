@@ -599,7 +599,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         cancelResponseIdleTimeout("explicit visual request")
         Bv300SessionDisplay.status = "장면 요청 · 새 화면 수신 대기"
         try {
-            val result = visionController?.requestScene(Bv300ConversationPolicy.photoRequested(words)) ?: "inactive"
+            val result = visionController?.requestScene(words) { !stopping && epoch == lookupEpoch && client === live } ?: "inactive"
             pending.complete(result)
             if (stopping || client !== live || toolJoinedScene || epoch != lookupEpoch) return
             reportScene(result)
@@ -719,15 +719,16 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         val result = if (allowed) {
                             cancelResponseIdleTimeout("scene requested")
                             Bv300SessionDisplay.status = "Gemini · 장면 수신 중"
+                            val sceneEpoch = lookupEpoch
                             val sceneAt = android.os.SystemClock.elapsedRealtime()
                             val pending = pendingScene
                             if (pending != null) toolJoinedScene = true
-                            try { pending?.await() ?: visionController?.requestScene(Bv300ConversationPolicy.photoRequested(heardForLookup)) ?: "inactive" }
+                            try { pending?.await() ?: visionController?.requestScene(heardForLookup) { !stopping && lookupEpoch == sceneEpoch && client === sessionClient } ?: "inactive" }
                             finally { Bv300LiveDiagnostics.sceneDuration(android.os.SystemClock.elapsedRealtime() - sceneAt) }
                         } else "inactive"
                         if (!stopping && client === sessionClient) {
                             val detail = when (result) {
-                                "sent" -> "새 화면을 전송했습니다. 보이면 지금 질문에 바로 답하고 이전 화면을 쓰지 마세요."
+                                "sent" -> Bv300LiveDiagnostics.lastView + " · 새 화면만 보고 답하세요. 영상 실패 후 사진이면 사진 기준이라고 말하세요."
                                 "ble_off" -> "안경 블루투스 연결이 끊겼습니다."
                                 "send_failed" -> "안경 화면 수신 후 Gemini 전송 실패"
                                 "wifi_permission" -> "주변 Wi-Fi 기기 권한 필요 · 휴대폰의 앱 권한에서 주변 기기 허용을 안내하세요."
@@ -737,6 +738,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                                 else -> "새 장면 미수신 · 이전 이미지로 답하지 마세요."
                             }
                             Bv300SessionDisplay.status = "Gemini · " + detail.substringBefore(" · ")
+                            if (result != "sent") Bv300LiveDiagnostics.viewSource(detail.substringBefore(" · "))
                             reportScene(result)
                             scheduleResponseIdleTimeout()
                             sessionClient.sendToolResponse(id, name, JSONObject().put("result", result).put("message", detail))
