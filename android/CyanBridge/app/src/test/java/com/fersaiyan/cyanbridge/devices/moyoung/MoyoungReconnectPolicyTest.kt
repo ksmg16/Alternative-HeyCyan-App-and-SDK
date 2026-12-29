@@ -6,6 +6,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MoyoungReconnectPolicyTest {
+    @Test fun headsetCanRecoverAgainWithoutBleDisconnect() {
+        val r = Bv300MicRecovery()
+        assertFalse(r.shouldSwitch(0, true, true, true))
+        assertTrue(r.shouldSwitch(2000, true, true, true))
+        assertFalse(r.shouldSwitch(9999, true, true, true))
+        assertFalse(r.shouldSwitch(10000, true, true, true))
+        assertTrue(r.shouldSwitch(12000, true, true, true))
+        assertFalse(r.shouldSwitch(22000, true, true, true))
+        assertFalse(r.shouldSwitch(42000, true, true, true))
+        assertTrue(r.shouldSwitch(44000, true, true, true))
+    }
     @Test fun recoveryWaitsForIdleAndNeverLoopsOnFailedHeadset() {
         val r = Bv300MicRecovery()
         assertFalse(r.shouldSwitch(0, true, true, true))

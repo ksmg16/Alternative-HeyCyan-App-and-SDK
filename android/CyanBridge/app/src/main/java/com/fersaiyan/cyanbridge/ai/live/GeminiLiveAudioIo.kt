@@ -384,10 +384,17 @@ internal class GeminiLiveAudioIo(
                     manager?.handsFreeMicActive = true
                     Bv300LiveDiagnostics.mic("BV300 안경 통화 마이크 확인 · 연속 듣기")
                 }
+                val routeGuard = Bv300RouteGuard()
                 while (keepRunning() && captureEnabled.get()) {
                     val count = newRecorder.read(buffer, 0, buffer.size, blocking = true)
                     if (!keepRunning() || !captureEnabled.get()) break
-                    if (bv300 && (count < 0 || newRecorder.isSilenced || newRecorder.routedDevice?.id != preferred?.id)) {
+                    if (bv300 && !routeGuard.accept(SystemClock.elapsedRealtime(), count,
+                            !newRecorder.isSilenced && newRecorder.routedDevice?.id == preferred?.id)) {
+                        // Discard every unverified packet, including during route negotiation.
+                        if (!routeGuard.expired) {
+                            delay(20L)
+                            continue
+                        }
                         captureEnabled.set(false)
                         Bv300LiveDiagnostics.mic("BV300 통화 마이크 연결 끊김 · 음성 전송 중지")
                         onError("BV300 안경 통화 마이크 연결이 끊겼습니다.")

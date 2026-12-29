@@ -457,6 +457,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             currentDetail = detail.ifBlank { state.name.lowercase().replaceFirstChar(Char::uppercase) }
             val listening = state == GeminiLiveState.LISTENING
             isListening = listening
+            if (!listening) bv300ReplyTimeout?.cancel()
             if (isBv300() && listening && !stopping) showImageBudget()
             // A LISTENING update queued behind the stop (e.g. Gemini's goodbye turn) must not
             // re-open the glasses camera after the session ended.
@@ -464,8 +465,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                 if (client?.audioOnly != true) visionController?.start()
                 if (startedAtMs == 0L) {
                     startedAtMs = System.currentTimeMillis()
-                    startTicker()
                 }
+                if (tickerJob?.isActive != true) startTicker()
                 if (client?.audioOnly != true) registerHardwareButton()
             }
             if (state == GeminiLiveState.STOPPED) {
@@ -490,7 +491,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
 
     override fun onInterrupted() {
         serviceScope.launch(Dispatchers.Main) { sceneDelay?.cancel(); sceneNotice?.cancel(); heardForLookup = ""; lookupHandled = false; lookupEpoch++ }
-        serviceScope.launch(Dispatchers.Main) { finishBv300Reply(interrupted = true) }
+        serviceScope.launch(Dispatchers.Main) { bv300ReplyTimeout?.cancel(); finishBv300Reply(interrupted = true) }
         currentDetail = "Gemini was interrupted. Listening for you."
         updateNotification()
     }
@@ -506,6 +507,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         // The local detector only cancels an existing inactivity timer; it never
         // finalizes a Gemini speech turn (server VAD remains the sole turn authority).
         if (active) serviceScope.launch(Dispatchers.Main) {
+            bv300ReplyTimeout?.cancel()
             lookupEpoch++
             sceneNotice?.cancel()
             sceneDelay?.cancel()
@@ -527,16 +529,28 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     }
 
     override fun onBv300AudioStreamEnd() {
-        serviceScope.launch(Dispatchers.Main) { armBv300ReplyTimeout("안경 음성 전송 종료") }
+        serviceScope.launch(Dispatchers.Main) { armBv300ReplyTimeout("안경 음성 전송 종료", voice = true) }
     }
 
-    private fun armBv300ReplyTimeout(stage: String) {
+    private fun armBv300ReplyTimeout(stage: String, voice: Boolean = false) {
         if (!isBv300() || stopping) return
         bv300ReplyTimeout?.cancel()
         Bv300LiveDiagnostics.response("$stage · Gemini 응답 대기")
         bv300ReplyTimeout = serviceScope.launch {
-            delay(20_000L)
+            val live = client ?: return@launch
+            val epoch = lookupEpoch
+            delay(12_000L)
+            if (stopping || !sessionStarted || client !== live || !isListening || epoch != lookupEpoch ||
+                pendingScene != null || lookupBusy || pendingEndTimeout?.isActive == true) return@launch
+            if (voice && heardForLookup.isNotBlank() && !lookupHandled &&
+                !Bv300ConversationPolicy.explicitScene(heardForLookup) && live.requestMissingBv300Answer()) {
+                Bv300LiveDiagnostics.response("음성 응답 지연 · 답변 1회 재요청")
+            }
+            delay(8_000L)
+            if (stopping || !sessionStarted || client !== live || !isListening || epoch != lookupEpoch ||
+                pendingScene != null || lookupBusy) return@launch
             Bv300LiveDiagnostics.response("20초 동안 Gemini 음성 응답 없음")
+            scheduleResponseIdleTimeout()
             currentDetail = "Gemini 응답 없음 · BV300 진단 확인"
             updateNotification()
         }
@@ -697,6 +711,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     override fun onToolCall(id: String, name: String, args: JSONObject) {
         serviceScope.launch(Dispatchers.Main) {
             val sessionClient = client ?: return@launch
+            bv300ReplyTimeout?.cancel()
             when (name) {
                 GeminiLiveTools.END_SESSION -> {
                     sessionClient.sendToolResponse(id, name, JSONObject().put("result", "ending"))
@@ -804,6 +819,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
             cancelResponseIdleTimeout("user transcription")
             if (isBv300()) {
                 heardForLookup = (heardForLookup + text).takeLast(200)
+                if (bv300ReplyTicket == null && !lookupHandled) armBv300ReplyTimeout("음성 인식", voice = true)
                 armSceneRecovery()
                 Bv300LiveDiagnostics.mic("Gemini 서버 음성 인식 결과 수신")
             }

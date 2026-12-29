@@ -9,6 +9,28 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GeminiLiveInputRouteTest {
+    @Test fun neverSendUnverifiedAudioDuringRouteHandoff() {
+        val guard = Bv300RouteGuard()
+        assertFalse(guard.accept(0, 640, false))
+        assertFalse(guard.accept(1100, 640, false))
+        assertFalse(guard.expired)
+        assertTrue(guard.accept(1150, 640, true))
+        assertFalse(guard.accept(1200, 640, false))
+        assertFalse(guard.expired)
+        assertFalse(guard.accept(2400, 640, false))
+        assertTrue(guard.expired)
+    }
+
+    @Test fun emptyReadsExpireAndDeadRecorderFailsImmediately() {
+        val guard = Bv300RouteGuard()
+        assertFalse(guard.accept(0, 0, true))
+        assertFalse(guard.accept(1200, 0, true))
+        assertTrue(guard.expired)
+        val dead = Bv300RouteGuard()
+        assertFalse(dead.accept(0, -6, true))
+        assertTrue(dead.expired)
+    }
+
     @Test fun buttonTurnWinsOverConnectedHeadset() {
         assertEquals(GeminiLiveInput.GLASSES_BLE_MIC, GeminiLiveInputRoute.select(
             DeviceClass.MOYOUNG_W620, 3, vendorPcm = false,

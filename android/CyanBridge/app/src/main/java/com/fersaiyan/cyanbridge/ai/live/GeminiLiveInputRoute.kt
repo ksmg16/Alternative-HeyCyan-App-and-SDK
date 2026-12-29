@@ -109,3 +109,20 @@ class PlaybackEchoGate(
     }
 }
 
+
+/** A transient Android route change must not forward phone audio or tear down SCO immediately. */
+internal class Bv300RouteGuard {
+    private var invalidSince: Long? = null
+    var expired = false
+        private set
+    fun accept(now: Long, count: Int, verified: Boolean): Boolean {
+        if (expired) return false
+        if (verified && count > 0) {
+            invalidSince = null
+            return true
+        }
+        val start = invalidSince ?: now.also { invalidSince = it }
+        expired = count < 0 || now - start >= 1200L
+        return false
+    }
+}

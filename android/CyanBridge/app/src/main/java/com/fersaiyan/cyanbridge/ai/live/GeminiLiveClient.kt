@@ -359,6 +359,15 @@ class GeminiLiveClient(
     /** Backward-compatible name for explicit still images. */
     fun sendImage(jpegBytes: ByteArray) = sendVideoFrame(jpegBytes)
 
+    internal fun requestMissingBv300Answer(): Boolean {
+        if (!canStartBv300Vision() || session.state != GeminiLiveState.LISTENING ||
+            session.modelSpeaking.get() || session.speechActive.get() || visualHoldArmed ||
+            !audio.captureEnabled.get() || !audio.microphoneAvailable) return false
+        return socket?.send(GeminiLiveProtocol.buildClientTextTurn(
+            "아직 대답하지 않은 마지막 음성 질문에만 짧게 한국어로 답하세요. 도구 호출, 촬영, 작업 실행은 하지 마세요. 질문이 불명확하면 다시 말씀해 달라고 하세요."
+        )) == true
+    }
+
     fun sendTextTurn(text: String) {
         if (!session.active.get() || !session.setupComplete.get() || text.isBlank()) return
         socket?.send(GeminiLiveProtocol.buildClientTextTurn(text))
@@ -1147,7 +1156,7 @@ class GeminiLiveClient(
     internal fun canStartBv300Vision(): Boolean = bv300Session && session.active.get() && session.setupComplete.get()
     private val micAttempt = java.util.concurrent.atomic.AtomicLong()
 
-    private fun startCapture(forceButton: Boolean = false) {
+    private fun startCapture(forceButton: Boolean = false, retryHeadset: Boolean = true) {
         if (!session.setupComplete.get()) return
         if (!audio.hasRecordPermission()) {
             setState(GeminiLiveState.ERROR, "Microphone permission is required")
@@ -1200,6 +1209,19 @@ class GeminiLiveClient(
                                 !audio.microphoneAvailable || !audio.hasRecordPermission() ||
                                 DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
                             audio.stopPhoneInput()
+                            if (retryHeadset) {
+                                Bv300LiveDiagnostics.mic("통화 마이크 복구 중")
+                                delay(900L)
+                                if (attempt != micAttempt.get() || generation != socketGeneration ||
+                                    !session.active.get() || !session.setupComplete.get() || audio.captureEnabled.get() ||
+                                    !audio.microphoneAvailable || !audio.hasRecordPermission() ||
+                                    DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
+                                audio.refreshBv300Route()
+                                if (audio.hasMatchingBv300Input() && audio.inputRoute() == GeminiLiveInput.PHONE_HEADSET) {
+                                    startCapture(retryHeadset = false)
+                                    return@launch
+                                }
+                            }
                             Bv300LiveDiagnostics.mic("통화 마이크 실패 · 안경 AI 버튼 음성으로 전환")
                             // Android can remove the headset before the BLE link has returned.
                             val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()
