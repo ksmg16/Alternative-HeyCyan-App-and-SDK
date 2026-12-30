@@ -184,7 +184,7 @@ class GeminiLiveClient(
         session.resetForStart()
         bv300Session = DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
         audio.phoneConversation = bv300Session && !audioOnly && Bv300AiSettings.phoneConversation(appContext)
-        if (bv300Session) Bv300LiveDiagnostics.beginSession()
+        if (bv300Session) { audio.signalWatch.reset(); Bv300LiveDiagnostics.beginSession() }
         clearDelayedAudio()
         speechDetector.reset()
         enableSpeakerGateIfFiltered()
@@ -308,7 +308,10 @@ class GeminiLiveClient(
     private fun offerGlassesMicPcm(pcm: ByteArray) {
         if (audio.glassesMicActive && session.active.get() && acceptingPcm() &&
             audio.captureEnabled.get() && pcm.isNotEmpty() && pcm.size % 2 == 0
-        ) sendPcm(audio.echoGate.filter(pcm))
+        ) {
+            if (bv300Session) Bv300LiveDiagnostics.readPacket(android.os.SystemClock.elapsedRealtime(), pcm.any { it != 0.toByte() })
+            sendPcm(audio.echoGate.filter(pcm))
+        }
     }
 
     /** The SDK's normal AudioStop closes its PCM stream; Gemini's server owns turn detection. */
@@ -1157,7 +1160,7 @@ class GeminiLiveClient(
     internal fun canStartBv300Vision(): Boolean = bv300Session && session.active.get() && session.setupComplete.get()
     private val micAttempt = java.util.concurrent.atomic.AtomicLong()
 
-    private fun startCapture(forceButton: Boolean = false, retryHeadset: Boolean = true) {
+    private fun startCapture(forceButton: Boolean = false, retryHeadset: Boolean = true, lastTry: Boolean = false) {
         if (!session.setupComplete.get()) return
         if (!audio.hasRecordPermission()) {
             setState(GeminiLiveState.ERROR, "Microphone permission is required")
@@ -1210,6 +1213,14 @@ class GeminiLiveClient(
                                 !audio.microphoneAvailable || !audio.hasRecordPermission() ||
                                 DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
                             audio.stopPhoneInput()
+                            synchronized(pcmLock) {
+                                speechDetector.reset()
+                                session.speechActive.set(false)
+                            }
+                            if (lastTry) {
+                                Bv300LiveDiagnostics.mic("자동 복구 종료 · 마이크 다시 연결 대기")
+                                return@launch
+                            }
                             if (retryHeadset) {
                                 Bv300LiveDiagnostics.mic("통화 마이크 복구 중")
                                 delay(900L)
@@ -1234,7 +1245,15 @@ class GeminiLiveClient(
                             if (attempt != micAttempt.get() || generation != socketGeneration || !session.active.get() ||
                                 !session.setupComplete.get() || audio.captureEnabled.get() || !audio.microphoneAvailable ||
                                 !audio.hasRecordPermission() || DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return@launch
-                            startCapture(forceButton = true)
+                            if (manager?.isConnected() == true) {
+                                startCapture(forceButton = true)
+                            } else if (audio.hasMatchingBv300Input()) {
+                                Bv300LiveDiagnostics.mic("카메라 제어 끊김 · 통화 마이크 단독 복구")
+                                audio.refreshBv300Route()
+                                startCapture(retryHeadset = false, lastTry = true)
+                            } else {
+                                Bv300LiveDiagnostics.mic("안경 입력 없음 · 마이크 다시 연결 대기")
+                            }
                         }
                     }
                 }
@@ -1488,7 +1507,7 @@ class GeminiLiveClient(
         if (sendRealtimeBlob(GeminiLiveProtocol.REALTIME_AUDIO_FIELD, GeminiLiveProtocol.INPUT_AUDIO_MIME_TYPE, bytes)) {
             session.addInputAudioBytes(bytes.size)
             if (bv300Session && bytes.any { it != 0.toByte() }) Bv300LiveDiagnostics.audioQueued()
-        }
+        } else if (bv300Session && bytes.any { it != 0.toByte() }) Bv300LiveDiagnostics.event("음성 전송 대기열 거부")
     }
 
     private fun sendRealtimeBlob(field: String, mimeType: String, bytes: ByteArray): Boolean =
@@ -1502,7 +1521,10 @@ class GeminiLiveClient(
             speechDetector.reset()
             if (wasUserSpeaking) listener.onUserSpeechActivity(false)
         }
-        audio.play(bytes, onWritten = session::addOutputAudioBytes)
+        audio.play(bytes) { written ->
+            session.addOutputAudioBytes(written)
+            if (bv300Session) Bv300LiveDiagnostics.written()
+        }
     }
 
     private fun finishModelPlayback() {
@@ -1551,8 +1573,22 @@ class GeminiLiveClient(
     @Volatile internal var focusEnded = false
         private set
 
+    internal fun retryConversationInput(): Boolean {
+        if (!bv300Session || audioOnly || externalPcmInput || !canStartBv300Vision() ||
+            session.state != GeminiLiveState.LISTENING || !audio.microphoneAvailable ||
+            !audio.hasRecordPermission() || session.modelSpeaking.get() || visualHoldArmed ||
+            DeviceProfileStore.selectedClass(appContext) != DeviceClass.MOYOUNG_W620) return false
+        val manager = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()
+        if (manager?.needsButtonInput() == true || !audio.hasMatchingBv300Input()) return false
+        Bv300LiveDiagnostics.mic("사용자 요청 · 마이크 다시 연결")
+        pauseCapture()
+        audio.refreshBv300Route()
+        resumeCapture()
+        return true
+    }
+
     internal fun bv300RouteLabel(): String = when {
-        !audio.captureEnabled.get() -> "마이크 준비 중"
+        !audio.captureEnabled.get() -> "마이크 입력 대기"
         audio.glassesMicActive -> "버튼 음성 · 연속 듣기 연결 대기"
         else -> audio.continuousRoute?.let { "$it · 연속 듣기" } ?: "마이크 확인 중"
     }
@@ -1596,6 +1632,7 @@ class GeminiLiveClient(
             else com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticLevel.INFO,
             com.fersaiyan.cyanbridge.shared.diagnostics.DiagnosticSubsystem.LIVE, "state $next", mapOf("detail" to detail.take(160)),
         )
+        if (bv300Session) Bv300LiveDiagnostics.event("Gemini " + next.name)
         listener.onStateChanged(next, detail)
     }
 

@@ -9,6 +9,31 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GeminiLiveInputRouteTest {
+    @Test fun recoverFlatInputOnceOnlyAfterSignalAndPlayback() {
+        val w = Bv300SignalWatch()
+        assertFalse(w.reopen(8000L, false, false))
+        assertFalse(w.reopen(8100L, true, false))
+        assertFalse(w.reopen(16000L, false, true))
+        assertFalse(w.reopen(22499L, false, false))
+        assertTrue(w.reopen(22500L, false, false))
+        assertFalse(w.reopen(23000L, true, false))
+        assertFalse(w.reopen(31000L, false, false))
+        w.reset()
+        assertFalse(w.reopen(32000L, false, false))
+    }
+
+    @Test fun nonBlockingPollsDoNotTriggerRecoveryBetweenPackets() {
+        val guard = Bv300RouteGuard()
+        repeat(200) { n ->
+            val t = n * 40L
+            assertFalse(guard.accept(t, 0, true))
+            assertTrue(guard.accept(t + 20, 640, true))
+        }
+        assertFalse(guard.accept(8010L, 0, true))
+        assertFalse(guard.accept(9210L, 0, true))
+        assertTrue(guard.expired)
+    }
+
     @Test fun neverSendUnverifiedAudioDuringRouteHandoff() {
         val guard = Bv300RouteGuard()
         assertFalse(guard.accept(0, 640, false))

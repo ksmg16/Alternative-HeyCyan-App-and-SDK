@@ -284,6 +284,16 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                             else -> com.fersaiyan.cyanbridge.shared.ui.accessible.GlassesLink.DISCONNECTED
                         }
                     }
+                    if (client?.audioOnly == false) {
+                        Bv300SessionDisplay.pulse = Bv300LiveDiagnostics.pulse()
+                        if (Bv300SessionDisplay.repair == null) Bv300SessionDisplay.repair = {
+                            if (!stopping && sessionStarted && isListening) {
+                                val started = client?.retryConversationInput() == true
+                                Bv300SessionDisplay.status = if (started) "마이크 다시 연결 중" else
+                                    "답변이 끝난 뒤 안경의 블루투스 통화 연결을 확인해 주세요."
+                            }
+                        }
+                    }
                     client?.recoverBv300Mic()
                     if (client?.audioOnly == false && lastRouteLabel != client?.bv300RouteLabel()) showImageBudget()
                 }
@@ -373,7 +383,10 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         stopping = true
         sceneDelay?.cancel()
         sceneNotice?.cancel()
-        if (isBv300()) Bv300SessionDisplay.status = "Gemini 종료 · $reason"
+        if (isBv300()) {
+            Bv300LiveDiagnostics.event("종료 · $reason")
+            Bv300SessionDisplay.status = "Gemini 종료 · $reason"
+        }
         sessionStarted = false
         Bv300SessionDisplay.resetLive()
         sessionRunning = false
@@ -702,6 +715,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     override fun onModelTurnComplete() {
         serviceScope.launch(Dispatchers.Main) {
             bv300ReplyTimeout?.cancel()
+            if (isBv300()) Bv300LiveDiagnostics.event("답변 턴 완료")
             finishBv300Reply(interrupted = false)
             if (isBv300() && !stopping) {
                 showImageBudget()
@@ -855,6 +869,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         if (input && text.isNotBlank()) serviceScope.launch(Dispatchers.Main) {
             cancelResponseIdleTimeout("user transcription")
             if (isBv300()) {
+                Bv300LiveDiagnostics.recognized()
                 heardForLookup = (heardForLookup + text).takeLast(200)
                 if (bv300ReplyTicket == null && !lookupHandled) armBv300ReplyTimeout("음성 인식", voice = true)
                 armSceneRecovery()

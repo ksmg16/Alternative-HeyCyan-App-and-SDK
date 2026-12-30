@@ -126,3 +126,19 @@ internal class Bv300RouteGuard {
         return false
     }
 }
+
+/** Zero-valued samples can also mean a quiet room. Reopen at most once per Live session,
+ * only after a working input turns into a flat line. Empty reads use Bv300RouteGuard. */
+internal class Bv300SignalWatch {
+    private var lastSignal = -1L
+    private var retried = false
+    @Synchronized fun reset() { lastSignal = -1L; retried = false }
+    @Synchronized fun reopen(now: Long, signal: Boolean, playing: Boolean): Boolean {
+        if (signal) lastSignal = now
+        if (lastSignal < 0 || retried) return false
+        if (playing) lastSignal = now
+        if (now - lastSignal < 6500L) return false
+        retried = true
+        return true
+    }
+}

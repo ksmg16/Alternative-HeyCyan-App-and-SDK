@@ -166,8 +166,14 @@ object Bv300AiSettings {
                 routes.text = routeSummary(activity)
                 val link = com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.state?.value
                 val ble = link?.connectionLabel ?: "BLE 연결 전"
+                val trace = Bv300LiveDiagnostics.history()
                 AlertDialog.Builder(activity).setTitle("BV300 실제 연결 상태")
-                    .setMessage("선택: ${engineName(activity)}\nBLE: $ble\n${routes.text}\n\n${Bv300LiveDiagnostics.summary()}\n\n안경 통화/미디어 연결은 Android 블루투스 설정에서 별도로 확인하세요.")
+                    .setNeutralButton("대화 진단 복사") { _, _ ->
+                        val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("BV300", trace))
+                        Toast.makeText(activity, "진단 기록만 복사했습니다.", Toast.LENGTH_SHORT).show()
+                    }
+                    .setMessage("$trace\n\n선택: ${engineName(activity)}\nBLE: $ble\n${routes.text}\n\n${Bv300LiveDiagnostics.summary()}\n\n안경 통화/미디어 연결은 Android 블루투스 설정에서 별도로 확인하세요.")
                     .setPositiveButton("확인", null).show()
             }
         })

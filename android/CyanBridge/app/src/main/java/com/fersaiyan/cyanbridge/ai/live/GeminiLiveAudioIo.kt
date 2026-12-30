@@ -86,7 +86,8 @@ internal class GeminiLiveAudioIo(
     private var playbackIdleJob: Job? = null
     private var lastMoyoungOutputCheckAt = Long.MIN_VALUE / 2
 
-    private var recorder: PcmRecorder? = null
+    @Volatile private var recorder: PcmRecorder? = null
+    internal val signalWatch = Bv300SignalWatch()
     private var recorderJob: Job? = null
     private var playback: AudioTrack? = null
 
@@ -415,28 +416,55 @@ internal class GeminiLiveAudioIo(
                 }
                 val routeGuard = Bv300RouteGuard()
                 while (keepRunning() && captureEnabled.get()) {
-                    val count = newRecorder.read(buffer, 0, buffer.size, blocking = true)
-                    if (!keepRunning() || !captureEnabled.get()) break
+                    // A stalled blocking read previously prevented the timeout check below.
+                    val count = newRecorder.read(buffer, 0, buffer.size, blocking = !bv300)
+                    if (!keepRunning() || !captureEnabled.get() || recorder !== newRecorder) break
                     if (bv300 && !routeGuard.accept(SystemClock.elapsedRealtime(), count,
-                            !newRecorder.isSilenced && newRecorder.routedDevice?.id == preferred?.id)) {
+                            count > 0 && !newRecorder.isSilenced && newRecorder.routedDevice?.id == preferred?.id)) {
                         // Discard every unverified packet, including during route negotiation.
                         if (!routeGuard.expired) {
-                            delay(20L)
+                            delay(if (count == 0) 10L else 20L)
                             continue
                         }
                         captureEnabled.set(false)
-                        Bv300LiveDiagnostics.mic("BV300 통화 마이크 연결 끊김 · 음성 전송 중지")
+                        Bv300LiveDiagnostics.mic(when {
+                            count < 0 -> "마이크 읽기 오류"
+                            newRecorder.isSilenced -> "Android가 마이크 입력을 차단함"
+                            newRecorder.routedDevice?.id != preferred?.id -> "마이크 경로 변경"
+                            else -> "마이크 데이터 1.2초 이상 미수신"
+                        })
                         onError("BV300 안경 통화 마이크 연결이 끊겼습니다.")
                         break
                     }
                     if (count > 0) {
-                        val packet = if (count == buffer.size) buffer else buffer.copyOf(count)
+                        val packet = if (!bv300 && count == buffer.size) buffer else buffer.copyOf(count)
+                        if (bv300) {
+                            val now = SystemClock.elapsedRealtime()
+                            val signal = packet.any { it != 0.toByte() }
+                            Bv300LiveDiagnostics.readPacket(now, signal)
+                            if (signalWatch.reopen(now, signal, echoGate.playbackEndsAt() >= now)) {
+                                Bv300LiveDiagnostics.mic("6.5초 연속 0값 · 마이크 한 번 다시 열기")
+                                captureEnabled.set(false)
+                                onError("안경 음성 입력 정지")
+                                break
+                            }
+                        }
                         onPcm(packet)
                     }
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: RuntimeException) {
+                if (!bv300) throw failure
+                if (recorder === newRecorder && keepRunning() && captureEnabled.compareAndSet(true, false)) {
+                    Bv300LiveDiagnostics.mic("마이크 처리 오류 · 재연결 요청")
+                    onError("마이크 처리 오류")
+                }
             } finally {
-                continuousRoute = null
-                manager?.handsFreeMicActive = false
+                if (recorder === newRecorder) {
+                    continuousRoute = null
+                    manager?.handsFreeMicActive = false
+                }
                 if (bv300) owner?.closeRecorder(newRecorder)
             }
         }
@@ -456,6 +484,10 @@ internal class GeminiLiveAudioIo(
 
     @Synchronized
     fun stopPhoneInput() {
+        if (continuousRoute != null) {
+            com.fersaiyan.cyanbridge.devices.moyoung.MoyoungW620Manager.instanceOrNull()?.handsFreeMicActive = false
+            continuousRoute = null
+        }
         recorderJob?.cancel()
         recorderJob = null
         recorder?.let { active -> session?.closeRecorder(active) ?: active.close() }

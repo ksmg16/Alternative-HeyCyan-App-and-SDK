@@ -37,9 +37,11 @@ import org.jetbrains.compose.resources.stringResource
 /** How the glasses are, read from the dashboard's English connection label. */
 object Bv300SessionDisplay {
     var control by mutableStateOf<GlassesLink?>(null)
+    var pulse by mutableStateOf("")
+    var repair by mutableStateOf<(() -> Unit)?>(null)
     var mic by mutableStateOf("")
     var camera by mutableStateOf("")
-    fun resetLive() { control = null; mic = ""; camera = "" }
+    fun resetLive() { pulse = ""; repair = null; control = null; mic = ""; camera = "" }
     var status by mutableStateOf("Gemini Live · 대화 시작 전")
 }
 enum class GlassesLink { CONNECTED, CONNECTING, DISCONNECTED }
@@ -144,6 +146,8 @@ private fun AccessibleHomeScreen(
                 }
                 if (Bv300SessionDisplay.mic.isNotBlank())
                     Text(Bv300SessionDisplay.mic, color = Color.White, fontSize = 16.sp)
+                if (Bv300SessionDisplay.pulse.isNotBlank())
+                    Text(Bv300SessionDisplay.pulse, color = Color(0xFFFFD794), fontSize = 16.sp)
                 if (Bv300SessionDisplay.camera.isNotBlank())
                     Text(Bv300SessionDisplay.camera, color = Color(0xFFC0DAFF), fontSize = 16.sp)
                 Text(Bv300SessionDisplay.status, color = Color(0xFFC0DAFF), fontSize = 16.sp)
@@ -153,6 +157,9 @@ private fun AccessibleHomeScreen(
                     else if (connected) "앞에 보이는 화면을 말로 물어보세요. 장면 설명 버튼은 사진 촬영을 요청합니다."
                     else "안경을 연결하기 전에도 휴대폰 또는 연결된 헤드셋으로 Gemini와 대화할 수 있어요. 카메라는 사용하지 않아요.",
                     color = Color(0xFFDFE3FF), fontSize = 17.sp, lineHeight = 25.sp)
+            }
+            Bv300SessionDisplay.repair?.let { repair ->
+                BigButton("대화 유지하고 마이크 다시 연결", onClick = { repair() }, primary = false, testTag = "bv_mic_repair")
             }
             if (link != GlassesLink.CONNECTING) {
                 if (Bv300SessionDisplay.mic.isBlank()) BigButton(if (connected) "안경으로 Live 대화" else "음성만으로 대화하기 · Gemini",
