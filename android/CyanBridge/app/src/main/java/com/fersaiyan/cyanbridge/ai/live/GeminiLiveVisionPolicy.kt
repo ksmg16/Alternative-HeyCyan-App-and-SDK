@@ -88,3 +88,15 @@ object GeminiLiveVisionPolicy {
     }
 }
 
+
+/** Retry only a rejected still. Never duplicate an accepted send, or reuse an old video frame. */
+internal object Bv300StillDelivery {
+    suspend fun enqueue(still: Boolean, eligible: () -> Boolean, waitForLink: suspend () -> Unit,
+                        offer: () -> Boolean): Boolean {
+        if (!eligible()) return false
+        if (offer()) return true
+        if (!still || !eligible()) return false
+        waitForLink()
+        return eligible() && offer()
+    }
+}

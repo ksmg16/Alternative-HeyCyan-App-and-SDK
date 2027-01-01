@@ -183,6 +183,7 @@ class GeminiLiveClient(
         meteredSessionLimitJob = null
         session.resetForStart()
         bv300Session = DeviceProfileStore.selectedClass(appContext) == DeviceClass.MOYOUNG_W620
+        requestedPauseMs = if (bv300Session) Bv300AiSettings.pauseMs(appContext) else 500
         audio.phoneConversation = bv300Session && !audioOnly && Bv300AiSettings.phoneConversation(appContext)
         if (bv300Session) { audio.signalWatch.reset(); Bv300LiveDiagnostics.beginSession() }
         clearDelayedAudio()
@@ -426,12 +427,32 @@ class GeminiLiveClient(
     fun bv300PlaybackRouteLabel(): String = audio.bv300PlaybackRouteLabel()
 
     /** Sends one JPEG frame through the current realtimeInput.video field. */
-    suspend fun sendSceneFrame(jpegBytes: ByteArray): Boolean {
-        val original = socket ?: return false
-        if (!sendVideoFrame(jpegBytes)) return false
+    suspend fun sendSceneFrame(jpegBytes: ByteArray, still: Boolean = false, current: () -> Boolean = { true }): Boolean {
+        var acceptedSocket: WebSocket? = null
+        val accepted = Bv300StillDelivery.enqueue(
+            still = still && bv300Session,
+            eligible = { session.active.get() && current() && remainingVisualInputs() > 0 },
+            waitForLink = {
+                Bv300LiveDiagnostics.event("사진 전송 미접수 · 2초 후 1회 재시도")
+                delay(2000L)
+            },
+            offer = {
+                val target = socket
+                if (target == null || !session.setupComplete.get()) false else {
+                    val queued = queueImage(jpegBytes) {
+                        socket === target && current() && target.send(GeminiLiveProtocol.buildRealtimeBlob(
+                            GeminiLiveProtocol.REALTIME_VIDEO_FIELD, GeminiLiveProtocol.IMAGE_MIME_TYPE, jpegBytes))
+                    }
+                    if (queued) acceptedSocket = target
+                    queued
+                }
+            },
+        )
+        val original = acceptedSocket ?: return false
+        if (!accepted) return false
         Bv300LiveDiagnostics.video("새 화면 전송 대기열 등록")
         delay(IMAGE_INGEST_WAIT_MS)
-        return session.active.get() && socket === original && session.setupComplete.get()
+        return session.active.get() && socket === original && session.setupComplete.get() && current()
     }
 
     fun sendVideoFrame(jpegBytes: ByteArray): Boolean = queueImage(jpegBytes) {
@@ -1004,6 +1025,8 @@ class GeminiLiveClient(
         return GeminiLiveSocketFailurePolicy.freeQueueMessage(tag)
     }
 
+    @Volatile private var requestedPauseMs = 500
+
     private fun sendSetup(webSocket: WebSocket, config: LiveTokenConfig) {
         val setup = GeminiLiveProtocol.buildSetup(
             config = config,
@@ -1013,7 +1036,9 @@ class GeminiLiveClient(
             systemPrompt = session.systemPrompt,
             storedSystemPrompt = { session.systemPrompt },
             tools = sessionTools,
+            silenceMs = requestedPauseMs,
         )
+        if (bv300Session) Bv300LiveDiagnostics.vadSetup(setup.json, setup.serverProvided)
         if (!allowImageTextFallback()) Bv300LiveDiagnostics.searchConfigured(setup.json)
         // Do not log the user-provided system instruction or session-resumption handle.
         Log.i(TAG, "Sending Live setup model=${config.model} serverProvided=${setup.serverProvided} resuming=${!session.sessionResumptionHandle.isNullOrBlank()}")

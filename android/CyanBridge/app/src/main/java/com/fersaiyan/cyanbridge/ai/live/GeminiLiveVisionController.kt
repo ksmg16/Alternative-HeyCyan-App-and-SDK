@@ -275,7 +275,11 @@ class GeminiLiveVisionController(
                 usePhoto -> "안경 사진 수신"
                 else -> "안경 영상에서 새 화면 추출"
             })
-            if (!client.sendSceneFrame(jpeg)) return "send_failed"
+            val sent = client.sendSceneFrame(jpeg, still = usePhoto) {
+                active && generation == sceneGeneration && sameTurn()
+            }
+            if (!active || generation != sceneGeneration || !sameTurn()) return "cancelled"
+            if (!sent) return "send_failed"
             onStatus(Bv300LiveDiagnostics.lastView + " · 전송 요청")
             if (!active || generation != sceneGeneration) return "cancelled"
             lastManualImageMs = System.currentTimeMillis()

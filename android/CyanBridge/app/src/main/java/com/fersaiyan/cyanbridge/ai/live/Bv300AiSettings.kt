@@ -68,6 +68,10 @@ object Bv300AiSettings {
     fun livePrompt(context: Context): String = Bv300ConversationPolicy.systemPrompt(prompt(context))
     fun prompt(context: Context): String = runCatching { prefs(context).getString("prompt", DEFAULT_PROMPT).orEmpty() }.getOrDefault(DEFAULT_PROMPT).ifBlank { DEFAULT_PROMPT }
 
+    internal fun pauseMs(context: Context): Int = runCatching {
+        GeminiLiveProtocol.bvPause(prefs(context).getInt("bvPauseMs", GeminiLiveProtocol.BV_DEFAULT_PAUSE_MS))
+    }.getOrDefault(GeminiLiveProtocol.BV_DEFAULT_PAUSE_MS)
+
     fun show(activity: Activity) {
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -85,6 +89,18 @@ object Bv300AiSettings {
             isChecked = phoneConversation(activity)
         }
         panel.addView(phoneMic)
+        panel.addView(TextView(activity).apply {
+            text = "Gemini Live · 말끝 대기 시간\n말이 중간에 잘리면 길게, 답이 늦으면 짧게 설정하세요. 다음 대화부터 적용하며 서버 지정값이 있으면 그 설정을 유지합니다."
+        })
+        val pauseGroup = RadioGroup(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val chosenPause = pauseMs(activity)
+        val pauseChoices = listOf(500 to "0.5초", 1000 to "1초", 1500 to "1.5초").associate { (ms, label) ->
+            val choice = RadioButton(activity).apply { id = android.view.View.generateViewId(); text = label }
+            pauseGroup.addView(choice)
+            if (ms == chosenPause) pauseGroup.check(choice.id)
+            choice.id to ms
+        }
+        panel.addView(pauseGroup)
         val selectiveBox = android.widget.CheckBox(activity).apply {
             text = "Gemini · 장면 질문에만 자동 촬영 요청 (해제하면 기존 방식)"
             isChecked = selective(activity)
@@ -101,6 +117,7 @@ object Bv300AiSettings {
         }
         fun refreshOptions() {
             phoneMic.isEnabled = !gpt.isChecked
+            for (i in 0 until pauseGroup.childCount) pauseGroup.getChildAt(i).isEnabled = !gpt.isChecked
             videoBox.isEnabled = selectiveBox.isChecked && !gpt.isChecked
             recovery.isEnabled = videoBox.isEnabled && videoBox.isChecked
         }
@@ -256,6 +273,7 @@ object Bv300AiSettings {
                 runCatching {
                     check(prefs(activity).edit().putBoolean("gpt", useGpt).putString("key", stored)
                         .putBoolean("braveEnabled", brave.isChecked).putString("braveKey", searchToken)
+                        .putInt("bvPauseMs", pauseChoices[pauseGroup.checkedRadioButtonId] ?: chosenPause)
                         .putBoolean("bvPhoneConversation", phoneMic.isChecked && !useGpt)
                         .putBoolean("sceneOnly", selectiveBox.isChecked)
                         .putBoolean("sceneVideo", videoBox.isChecked)

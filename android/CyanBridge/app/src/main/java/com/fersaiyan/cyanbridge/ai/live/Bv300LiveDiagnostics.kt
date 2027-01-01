@@ -48,7 +48,7 @@ internal object Bv300LiveDiagnostics {
             else -> "첫 음성 대기"
         }
     }
-    @Synchronized fun history(): String = "BV300 2.7.15 · 이번 대화 기록\n" + events.joinToString("\n")
+    @Synchronized fun history(): String = "BV300 2.7.16 · 이번 대화 기록\n" + events.joinToString("\n")
     @Volatile private var provider = "AI 연결 전"
     @Volatile private var setup = "서버 연결 확인 전"
     @Volatile private var search = "검색 설정 확인 전"
@@ -80,6 +80,7 @@ internal object Bv300LiveDiagnostics {
         events.clear()
         lastRead = -1L; lastSignal = -1L; lastQueue = -1L; lastAsr = -1L
         lastReply = -1L; lastPlayed = -1L; lastSpeech = -1L
+        vadLabel = ""
         event("대화 시작")
         endMs = -1L
         replyTiming = "첫 음성 수신 전"
@@ -112,6 +113,19 @@ internal object Bv300LiveDiagnostics {
         search = "실시간 검색 미연결"
         turn = "응답 대기"
     }
+    @Volatile private var vadLabel = ""
+    fun vadSetup(json: String, serverProvided: Boolean) {
+        val vad = runCatching { JSONObject(json).getJSONObject("setup")
+            .getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection") }.getOrNull()
+        val ms = vad?.optInt("silenceDurationMs", -1) ?: -1
+        val setting = when {
+            vad?.optBoolean("disabled", false) == true -> "자동 감지 꺼짐"
+            ms > 0 -> "$ms ms"
+            else -> "기본값 미표기"
+        }
+        vadLabel = (if (serverProvided) "서버 지정" else "앱 요청") + " 말끝 대기 · " + setting
+        event(vadLabel)
+    }
     fun setupConfirmed() { setup = "서버 세션 설정 응답 확인" }
     fun searchConfigured(json: String) {
         val tools = runCatching { JSONObject(json).optJSONObject("setup")?.optJSONArray("tools") }.getOrNull()
@@ -141,6 +155,6 @@ internal object Bv300LiveDiagnostics {
     fun photo(value: String) { image = value }
     fun response(value: String) { turn = value }
     fun sessionError() { turn = "오류로 종료 · 마지막 연결 단계 확인" }
-    fun summary(): String = listOf(provider, setup, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, viewHistory(), turn, replyTiming, lookupTiming, sceneTiming).joinToString("\n")
+    fun summary(): String = listOf(provider, setup, vadLabel, search, microphone, if (sentAudio) "무음 이외 오디오 전송 요청 있음" else "무음 이외 오디오 전송 미확인", image, video, viewHistory(), turn, replyTiming, lookupTiming, sceneTiming).joinToString("\n")
 }
 

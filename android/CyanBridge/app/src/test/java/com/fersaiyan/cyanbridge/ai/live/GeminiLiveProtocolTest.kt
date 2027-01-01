@@ -11,6 +11,18 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class GeminiLiveProtocolTest {
+    @Test fun bvPauseChoicesAndLegacyDefault() {
+        fun pause(ms: Int?, raw: String? = null): Int {
+            val value = if (ms == null) GeminiLiveProtocol.buildSetup(config(),null,"ko","","") { "" }
+                else GeminiLiveProtocol.buildSetup(config(setupJson = raw),null,"ko","","",silenceMs = ms) { "" }
+            return JSONObject(value.json).getJSONObject("setup").getJSONObject("realtimeInputConfig")
+                .getJSONObject("automaticActivityDetection").getInt("silenceDurationMs")
+        }
+        assertEquals(500, pause(null))
+        for (ms in listOf(500,1000,1500)) assertEquals(ms, pause(ms))
+        assertEquals(1000, pause(-1))
+        assertEquals(830, pause(1500, """{"realtimeInputConfig":{"automaticActivityDetection":{"silenceDurationMs":830}}}"""))
+    }
     // region outgoing frames
 
     @Test

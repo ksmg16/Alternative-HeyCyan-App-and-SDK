@@ -47,6 +47,12 @@ internal sealed interface GeminiLiveServerEvent {
  * [GeminiLiveServerEvent]s. It owns no socket, audio or session state.
  */
 internal object GeminiLiveProtocol {
+    const val BV_DEFAULT_PAUSE_MS = 1000
+    fun bvPause(ms: Int) = when (ms) {
+        500, 1000, 1500 -> ms
+        else -> BV_DEFAULT_PAUSE_MS
+    }
+
     const val INPUT_SAMPLE_RATE_HZ = 16_000
     const val OUTPUT_SAMPLE_RATE_HZ = 24_000
     const val INPUT_AUDIO_MIME_TYPE = "audio/pcm;rate=$INPUT_SAMPLE_RATE_HZ"
@@ -68,6 +74,7 @@ internal object GeminiLiveProtocol {
         imagePrompt: String,
         systemPrompt: String,
         tools: List<String> = emptyList(),
+        silenceMs: Int = 500,
         storedSystemPrompt: () -> String,
     ): Setup {
         // If the token was minted with an exact bidiGenerateContentSetup (Pro Live), echo it exactly
@@ -95,7 +102,7 @@ internal object GeminiLiveProtocol {
                 .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                 .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
                 .put("prefixPaddingMs", 40)
-                .put("silenceDurationMs", 500)
+                .put("silenceDurationMs", bvPause(silenceMs))
             val realtimeInputConfig = JSONObject()
                 .put("automaticActivityDetection", automaticActivityDetection)
                 .put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")

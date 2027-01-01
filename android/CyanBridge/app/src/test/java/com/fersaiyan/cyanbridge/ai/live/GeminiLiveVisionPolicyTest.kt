@@ -7,6 +7,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeminiLiveVisionPolicyTest {
+    @Test fun bvStillDeliveryRetriesOnlyRejectedStill() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        var waits = 0
+        suspend fun send(still: Boolean, succeedsOn: Int) = Bv300StillDelivery.enqueue(
+            still, { true }, { waits++ }, { ++calls == succeedsOn })
+        assertTrue(send(true, 1))
+        assertEquals(1, calls)
+        assertEquals(0, waits)
+        calls = 0
+        assertFalse(send(false, 2))
+        assertEquals(1, calls)
+        calls = 0
+        assertTrue(send(true, 2))
+        assertEquals(2, calls)
+        calls = 0
+        assertFalse(send(true, 3))
+        assertEquals(2, calls)
+        assertEquals(2, waits)
+    }
+    @Test fun bvStillDeliveryDropsStaleQuestion() = kotlinx.coroutines.runBlocking {
+        var current = true
+        var calls = 0
+        assertFalse(Bv300StillDelivery.enqueue(true, { current }, { current = false }, { calls++; false }))
+        assertEquals(1, calls)
+        assertFalse(Bv300StillDelivery.enqueue(true, { false }, { }, { calls++; true }))
+        assertEquals(1, calls)
+    }
+
     @Test
     fun `meta rayban uses live frames capped at one fps`() {
         val capabilities = GeminiLiveVisionPolicy.forDevice(DeviceClass.META_RAYBAN)
